@@ -43,11 +43,16 @@ def daemon_network_handler(_payload):
 
 
 def test_daemon_requeues_network_waiting_task_when_connectivity_returns(tmp_path):
-    online = {"value": False}
+    probe_calls = {"count": 0}
     _DAEMON_NETWORK_CALLS.clear()
+
+    def network_status_provider():
+        probe_calls["count"] += 1
+        return probe_calls["count"] > 1
+
     daemon = PersistentSupervisorDaemon(
         tmp_path,
-        network_status_provider=lambda: online["value"],
+        network_status_provider=network_status_provider,
     )
     handler = "tests.test_persistent_supervisor_daemon.daemon_network_handler"
     daemon.controller.register_handler(handler, daemon_network_handler, execution_class="read_only")
@@ -57,16 +62,12 @@ def test_daemon_requeues_network_waiting_task_when_connectivity_returns(tmp_path
         work_key="daemon-network-auto-recovery",
     )
 
-    daemon.checkpoint()
-    waiting = daemon.controller.task(task.id)
-    assert waiting is not None and waiting.state == "waiting_for_network"
-    assert _DAEMON_NETWORK_CALLS == []
-
-    online["value"] = True
-    daemon.checkpoint()
+    # The daemon itself performs both checkpoints; no caller wakes the task.
+    daemon.run_forever(sleep_seconds=0.01, max_cycles=2)
     completed = daemon.controller.task(task.id)
     assert completed is not None and completed.state == "completed"
     assert completed.id == task.id
+    assert probe_calls["count"] >= 3
     assert _DAEMON_NETWORK_CALLS == ["called"]
 
 
