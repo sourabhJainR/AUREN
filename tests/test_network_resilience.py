@@ -1,5 +1,6 @@
 """Network-loss recovery tests for the canonical execution controller."""
 from pathlib import Path
+import sqlite3
 
 from portable.execution_controller import ExecutionController
 from portable.network_resilience import NetworkUnavailable
@@ -125,3 +126,26 @@ def test_network_monitor_persists_offline_and_recovery_state(tmp_path: Path, mon
     online["value"] = True
     assert monitor.probe(force=True).online is True
     assert monitor.status()["online"] is True
+
+
+def test_offline_probe_never_revokes_another_workers_live_lease(tmp_path: Path):
+    online = {"value": True}
+    controller = _controller(tmp_path, online)
+    controller.register_handler(
+        "tests.test_network_resilience.offline_handler", offline_handler, execution_class="read_only"
+    )
+    task = controller.submit(
+        "tests.test_network_resilience.offline_handler", {"requires_network": True},
+        work_key="network-live-lease-preserved",
+    )
+    claimed = controller._claim(task.id)
+    assert claimed is not None and claimed.lease_token
+    online["value"] = False
+    assert controller.run_once(task.id) is None
+    with sqlite3.connect(controller.db_path) as db:
+        state, token, generation = db.execute(
+            "SELECT state,lease_token,lease_generation FROM tasks WHERE id=?", (task.id,)
+        ).fetchone()
+    assert state == "running"
+    assert token == claimed.lease_token
+    assert generation == claimed.lease_generation
