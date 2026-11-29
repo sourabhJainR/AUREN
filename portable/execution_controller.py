@@ -3080,6 +3080,39 @@ class ExecutionController:
         except Exception as exc:
             return False, f"executor readiness unavailable: {type(exc).__name__}"
 
+    def wake_waiting_network_tasks(self, *, limit: int = 100) -> list[str]:
+        """Requeue the same task only after the host connectivity probe is healthy."""
+        if type(limit) is not int or not 1 <= limit <= 10000:
+            raise ValueError("limit must be between 1 and 10000")
+        provider = self._network_status_provider
+        if not callable(provider):
+            return []
+        try:
+            if provider() is not True:
+                return []
+        except Exception:
+            return []
+        with closing(sqlite3.connect(self.db_path)) as db:
+            rows = db.execute(
+                "SELECT id FROM tasks WHERE state='waiting_for_network' ORDER BY updated_at LIMIT ?",
+                (limit,),
+            ).fetchall()
+        resumed = []
+        for (task_id,) in rows:
+            with closing(sqlite3.connect(self.db_path, timeout=10)) as db, db:
+                cursor = db.execute(
+                    "UPDATE tasks SET state='pending',network_wait_reason=NULL,updated_at=? "
+                    "WHERE id=? AND state='waiting_for_network'",
+                    (_now(), task_id),
+                )
+            if cursor.rowcount == 1:
+                self._record_progress(
+                    task_id, "network_restored", state="queued", stage="connectivity",
+                    message="Connectivity restored; resuming from the durable task checkpoint.",
+                )
+                resumed.append(str(task_id))
+        return resumed
+
     def wake_waiting_executor_tasks(self, *, limit: int = 100) -> list[str]:
         """Requeue waiting tasks in place after trusted readiness is restored."""
         if type(limit) is not int or not 1 <= limit <= 10000:
@@ -4281,6 +4314,38 @@ class ExecutionController:
             raise
         except ApprovalPending as exc:
             self._pause_for_approval(task, exc)
+            return None
+        except Exception as exc:
+            from .network_resilience import NetworkUnavailable
+            if not isinstance(exc, NetworkUnavailable):
+                raise
+            if not exc.safe_to_resume:
+                if not self._finalize_claim(task, "blocked_reconciliation"):
+                    raise LeaseLostError("task lease lost while blocking ambiguous network outcome") from exc
+                detail = "Network connection was lost after a remote operation may have committed; explicit reconciliation is required."
+                self._capture_event("network_outcome_blocked", task, status="unknown", metadata={
+                    "handler": task.handler, "failure_class": "network_outcome_uncertain",
+                })
+                self._record_progress(task.id, "network_outcome_blocked", state="blocked",
+                                      stage="network_reconciliation", message=detail)
+                return None
+            payload = dict(task.payload)
+            payload["_auren_network_resume_checkpoint"] = {
+                "checkpoint": dict(exc.checkpoint), "captured_at": _now(),
+                "handler": task.handler, "task_id": task.id,
+            }
+            encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+            with closing(sqlite3.connect(self.db_path, timeout=10)) as db, db:
+                cursor = db.execute(
+                    "UPDATE tasks SET payload=?,state='waiting_for_network',network_wait_reason=?,updated_at=?,"
+                    "heartbeat_at=NULL,lease_until=NULL,lease_token=NULL "
+                    "WHERE id=? AND state='running' AND lease_token=? AND lease_generation=?",
+                    (encoded, str(exc)[:500], _now(), task.id, task.lease_token, task.lease_generation),
+                )
+            if cursor.rowcount != 1:
+                raise LeaseLostError("network checkpoint could not be committed under the current lease") from exc
+            self._record_progress(task.id, "network_checkpoint_saved", state="waiting_for_network",
+                                  stage="connectivity", message="Safe checkpoint saved; task will resume after connectivity returns.")
             return None
         except TaskDeadlineExceeded as exc:
             complete_engineering_budget("failed")
