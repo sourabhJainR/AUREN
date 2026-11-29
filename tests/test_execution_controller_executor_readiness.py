@@ -10,9 +10,13 @@ def test_missing_executor_keeps_task_durable_and_resumes_same_identity(tmp_path:
 
     def handler(payload):
         calls.append(payload["id"])
+        calls.append(payload["auren_executor_fence"]["worker_id"])
         return {"success": True, "detail": "executed", "evidence": [payload["id"]]}
 
-    controller = ExecutionController(tmp_path, executor_readiness_provider=lambda _task: readiness)
+    controller = ExecutionController(
+        tmp_path, executor_readiness_provider=lambda _task: readiness,
+        executor_result_verifier=lambda _task, result: result.get("success") is True,
+    )
     controller.register_handler("tests.executor_bridge_handler", handler, execution_class="read_only")
     task = controller.submit(
         "tests.executor_bridge_handler",
@@ -38,7 +42,7 @@ def test_missing_executor_keeps_task_durable_and_resumes_same_identity(tmp_path:
     assert completed is not None
     assert completed.id == task.id
     assert completed.state == "completed"
-    assert calls == ["same-task"]
+    assert calls == ["same-task", "worker-a"]
 
 
 def test_executor_requirements_fail_closed_without_trusted_provider(tmp_path: Path):
