@@ -36,7 +36,7 @@ from portable.network_resilience import NetworkConnectivityMonitor
 
 controller_root = "/var/lib/auren"
 monitor = NetworkConnectivityMonitor(
-    f"{controller_root}/execution.sqlite3",
+    f"{controller_root}/.auren/execution.sqlite3",
     endpoints=(("your-egress-probe.example", 443),),
 )
 controller = ExecutionController(
