@@ -424,10 +424,14 @@ class AurenMCPService:
         self.trigger = trigger if trigger is not None else AdaptiveTrigger.for_runtime(runtime)
         self._stop = threading.Event()
         self._worker: threading.Thread | None = None
+        self._execution_worker: threading.Thread | None = None
         self._closed = False
         self._dispatcher_last_error: str | None = None
         self._dispatcher_last_run_at: str | None = None
         self._dispatcher_processed_count = 0
+        self._execution_last_error: str | None = None
+        self._execution_last_run_at: str | None = None
+        self._execution_processed_count = 0
         self.dispatcher_poll_seconds = dispatcher_poll_seconds
         self.control_db = (
             Path(control_store_path).expanduser().resolve()
@@ -1426,16 +1430,20 @@ class AurenMCPService:
         raise MCPServiceError("method not found: " + method, code=-32601, status=404)
 
     def readiness(self) -> bool:
-        worker_ready = bool(self._worker and self._worker.is_alive())
+        trigger_ready = bool(self._worker and self._worker.is_alive())
+        execution_ready = bool(self._execution_worker and self._execution_worker.is_alive())
         try:
             audit_ready = self.verify_control_audit()
             self.trigger_runtime.list_events(limit=1)
         except Exception:
             return False
-        return worker_ready and audit_ready
+        return trigger_ready and execution_ready and audit_ready
 
     def start(self) -> None:
-        if self._worker and self._worker.is_alive():
+        if (
+            self._worker and self._worker.is_alive()
+            and self._execution_worker and self._execution_worker.is_alive()
+        ):
             return
         self._stop.clear()
 
@@ -1451,22 +1459,47 @@ class AurenMCPService:
                     self._dispatcher_last_run_at = datetime.now(timezone.utc).isoformat()
                 self._stop.wait(self.dispatcher_poll_seconds)
 
+        def execution_recovery_loop():
+            # This loop remains alive while the queue is idle. Each pass reconciles
+            # durable approvals, quota/executor/network waits and eligible leases;
+            # it does not depend on another MCP request or a scheduler callback.
+            while not self._stop.is_set():
+                try:
+                    scores = self.controller.resume_pending(
+                        limit=10, continue_after_durable_failure=True,
+                    )
+                    self._execution_last_error = None
+                    self._execution_last_run_at = datetime.now(timezone.utc).isoformat()
+                    self._execution_processed_count += len(scores or ())
+                except Exception as exc:
+                    self._execution_last_error = type(exc).__name__
+                    self._execution_last_run_at = datetime.now(timezone.utc).isoformat()
+                self._stop.wait(self.dispatcher_poll_seconds)
+
         self._worker = threading.Thread(
             target=dispatch_loop, name="auren-mcp-trigger-dispatcher", daemon=True,
         )
+        self._execution_worker = threading.Thread(
+            target=execution_recovery_loop, name="auren-execution-recovery-supervisor", daemon=True,
+        )
         self._worker.start()
+        self._execution_worker.start()
 
     def close(self) -> None:
         """Gracefully stop dispatch and release service-owned runtime references."""
         if self._closed:
             return
         self._stop.set()
-        worker = self._worker
-        if worker and worker.is_alive():
-            worker.join(timeout=30)
-            if worker.is_alive():
-                raise TimeoutError("remote MCP dispatcher did not stop within 30 seconds")
+        for worker, label in (
+            (self._worker, "remote MCP dispatcher"),
+            (self._execution_worker, "durable execution supervisor"),
+        ):
+            if worker and worker.is_alive():
+                worker.join(timeout=30)
+                if worker.is_alive():
+                    raise TimeoutError(f"{label} did not stop within 30 seconds")
         self._worker = None
+        self._execution_worker = None
         trigger = self.trigger
         if trigger is not None:
             trigger.close(wait_for_background=True)
