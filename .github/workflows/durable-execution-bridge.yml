@@ -5,6 +5,7 @@ on:
     paths:
       - 'portable/execution_controller.py'
       - 'portable/network_resilience.py'
+      - 'docs/NETWORK_RECOVERY.md'
       - 'portable/vibe_coding_host.py'
       - 'portable/remote_mcp.py'
       - 'portable/progress_journal.py'
