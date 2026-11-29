@@ -4188,6 +4188,7 @@ class ExecutionController:
                     task.id, task.handler, task.payload, task.state, task.attempts,
                     task.work_unit_id, lease_generation=task.lease_generation,
                     lease_token=task.lease_token, deadline_at=effective_deadline_at,
+                    executor_worker_id=task.executor_worker_id,
                 )
             self._verify_engineering_plan_dispatch_checkpoint(task)
             self._verify_workflow_profile_binding(task)
