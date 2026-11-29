@@ -7,6 +7,7 @@ can reconstruct them after a restart. Handler state and outcomes live in SQLite.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import importlib
 import inspect
 import json
@@ -119,6 +120,7 @@ class DurableTask:
     lease_token: str | None = None
     deadline_at: str | None = None
     executor_wait_reason: str | None = None
+    executor_worker_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -191,6 +193,7 @@ class ExecutionController:
         execution_plan_ci_provider: Callable[[CanonicalExecutionPlan], Sequence[Mapping[str, Any]]] | None = None,
         tool_schema_resolver: Callable[[str], Mapping[str, Any]] | None = None,
         executor_readiness_provider: Callable[[DurableTask], Any] | None = None,
+        executor_result_verifier: Callable[[DurableTask, Mapping[str, Any]], bool] | None = None,
     ) -> None:
         if max_pending_tasks is not None and (
             type(max_pending_tasks) is not int or not 1 <= max_pending_tasks <= 100000
@@ -227,6 +230,9 @@ class ExecutionController:
         # Trusted bootstrap supplies a provider backed by executor_readiness's
         # host-owned identity verifier. Task payloads can only add requirements.
         self._executor_readiness_provider = executor_readiness_provider
+        if executor_result_verifier is not None and not callable(executor_result_verifier):
+            raise TypeError("executor_result_verifier must be callable")
+        self._executor_result_verifier = executor_result_verifier
         if agent_assignment_verifier is not None and not callable(agent_assignment_verifier):
             raise TypeError("agent_assignment_verifier must be callable")
         # Host-owned verifier is injected by trusted bootstrap and re-used after restart.
@@ -422,6 +428,7 @@ class ExecutionController:
                 ("cancel_requested", "INTEGER NOT NULL DEFAULT 0"),
                 ("cancel_reason_digest", "TEXT"), ("deadline_at", "TEXT"),
                 ("deadline_seconds", "REAL"), ("executor_wait_reason", "TEXT"),
+                ("executor_worker_id", "TEXT"),
             ):
                 if column not in columns:
                     db.execute(f"ALTER TABLE tasks ADD COLUMN {column} {declaration}")
@@ -2311,6 +2318,13 @@ class ExecutionController:
             payload["_auren_execution_context"] = {
                 "task_id": task.id, "work_unit_id": task.work_unit_id, "attempt": task.attempts,
             }
+        if task.payload.get("required_executor_capabilities"):
+            if not task.executor_worker_id or not task.lease_token or task.lease_generation < 1:
+                raise LeaseLostError("executor dispatch lacks a selected worker or current lease fence")
+            payload["auren_executor_fence"] = {
+                "task_id": task.id, "worker_id": task.executor_worker_id,
+                "lease_generation": task.lease_generation, "lease_token": task.lease_token,
+            }
         return payload
 
     def _verify_workflow_profile_binding(self, task: DurableTask) -> None:
@@ -3056,23 +3070,25 @@ class ExecutionController:
             row = db.execute("SELECT cancel_requested FROM tasks WHERE id=?", (task_id,)).fetchone()
         return bool(row and row[0])
 
-    def _executor_readiness(self, task: DurableTask) -> tuple[bool, str]:
+    def _executor_readiness(self, task: DurableTask) -> tuple[bool, str, str | None]:
         required = task.payload.get("required_executor_capabilities", ())
         if not required:
-            return True, ""
+            return True, "", None
         provider = self._executor_readiness_provider
         if not callable(provider):
-            return False, "trusted executor readiness provider is unavailable"
+            return False, "trusted executor readiness provider is unavailable", None
         try:
             result = provider(task)
             state = result.get("state") if isinstance(result, Mapping) else getattr(result, "state", None)
             eligible = result.get("eligible_worker_ids", ()) if isinstance(result, Mapping) else getattr(result, "eligible_worker_ids", ())
             reason = result.get("reason", "") if isinstance(result, Mapping) else getattr(result, "reason", "")
             if state == "READY" and isinstance(eligible, (list, tuple)) and eligible:
-                return True, ""
-            return False, str(reason or "no authenticated executor satisfies required capabilities")[:500]
+                worker_ids = sorted(item for item in eligible if isinstance(item, str) and item.strip())
+                if worker_ids:
+                    return True, "", worker_ids[0]
+            return False, str(reason or "no authenticated executor satisfies required capabilities")[:500], None
         except Exception as exc:
-            return False, f"executor readiness unavailable: {type(exc).__name__}"
+            return False, f"executor readiness unavailable: {type(exc).__name__}", None
 
     def wake_waiting_executor_tasks(self, *, limit: int = 100) -> list[str]:
         """Requeue waiting tasks in place after trusted readiness is restored."""
@@ -3087,7 +3103,7 @@ class ExecutionController:
         for row in rows:
             task = DurableTask(row[0], row[1], json.loads(row[2]), "waiting_for_executor",
                                int(row[3]), row[4], deadline_at=row[5])
-            ready, reason = self._executor_readiness(task)
+            ready, reason, _worker_id = self._executor_readiness(task)
             if not ready:
                 with closing(sqlite3.connect(self.db_path)) as db, db:
                     db.execute(
@@ -3124,7 +3140,7 @@ class ExecutionController:
                 return None
             candidate = DurableTask(row[0], row[1], json.loads(row[2]), row[3], int(row[4]), row[5],
                                     lease_generation=int(row[7] or 0), deadline_at=row[8])
-            ready, wait_reason = self._executor_readiness(candidate)
+            ready, wait_reason, selected_worker_id = self._executor_readiness(candidate)
             if not ready:
                 db.execute(
                     "UPDATE tasks SET state='waiting_for_executor',executor_wait_reason=?,updated_at=?,"
@@ -3160,8 +3176,8 @@ class ExecutionController:
             lease = (now_dt + timedelta(minutes=5)).isoformat()
             cursor = db.execute(
                 "UPDATE tasks SET state='running',attempts=?,updated_at=?,heartbeat_at=?,lease_until=?,"
-                "lease_generation=?,lease_token=? WHERE id=? AND state IN ('pending','running') AND lease_generation=?",
-                (attempts, now, now, lease, generation, token, task_id, int(row[7] or 0)),
+                "lease_generation=?,lease_token=?,executor_worker_id=? WHERE id=? AND state IN ('pending','running') AND lease_generation=?",
+                (attempts, now, now, lease, generation, token, selected_worker_id, task_id, int(row[7] or 0)),
             )
             if cursor.rowcount != 1:
                 if pending_admission_lease is not None:
@@ -3188,6 +3204,7 @@ class ExecutionController:
         task = DurableTask(
             row[0], row[1], json.loads(row[2]), "running", attempts, row[5],
             lease_generation=generation, lease_token=token, deadline_at=row[8],
+            executor_worker_id=selected_worker_id,
         )
         self._record_progress(
             task.id, "attempt_started", state="running", stage="dispatch",
@@ -4172,6 +4189,7 @@ class ExecutionController:
                     task.id, task.handler, task.payload, task.state, task.attempts,
                     task.work_unit_id, lease_generation=task.lease_generation,
                     lease_token=task.lease_token, deadline_at=effective_deadline_at,
+                    executor_worker_id=task.executor_worker_id,
                 )
             self._verify_engineering_plan_dispatch_checkpoint(task)
             self._verify_workflow_profile_binding(task)
@@ -4249,6 +4267,18 @@ class ExecutionController:
                     result = self._invoke_consequential_with_ledger(task, handler)
                 else:
                     result = self._invoke_with_lease_heartbeat(task, handler)
+            if task.payload.get("required_executor_capabilities"):
+                verifier = self._executor_result_verifier
+                if not callable(verifier) or not isinstance(result, Mapping):
+                    raise PermissionError(
+                        "executor result is untrusted; host receipt verifier and structured receipt are required"
+                    )
+                try:
+                    verified = verifier(task, result)
+                except Exception as exc:
+                    raise PermissionError("host executor receipt verification failed") from exc
+                if verified is not True:
+                    raise PermissionError("executor receipt was not authenticated by the host")
             if canonical_plan is not None:
                 self._record_canonical_plan_acceptance(task, canonical_plan, result)
             if execution_class == "approval_gated":
@@ -4541,6 +4571,35 @@ class ExecutionController:
             idle_cycles=idle_cycles, stop_reason=stop_reason, trust_scores=tuple(scores),
             task_state_counts=tuple(sorted(state_counts.items())),
         )
+
+    def verify_executor_fence(self, fence: Mapping[str, Any]) -> bool:
+        """Verify a controller-issued worker fence against the live SQLite lease."""
+        if not isinstance(fence, Mapping):
+            return False
+        task_id = fence.get("task_id")
+        worker_id = fence.get("worker_id")
+        generation = fence.get("lease_generation")
+        token = fence.get("lease_token")
+        if (not isinstance(task_id, str) or not task_id.strip()
+                or not isinstance(worker_id, str) or not worker_id.strip()
+                or type(generation) is not int or generation < 1
+                or not isinstance(token, str) or len(token) < 32):
+            return False
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as db:
+            row = db.execute(
+                "SELECT lease_token,lease_generation,executor_worker_id,lease_until "
+                "FROM tasks WHERE id=? AND state='running'",
+                (task_id,),
+            ).fetchone()
+        if row is None or not row[0] or row[2] != worker_id:
+            return False
+        try:
+            expiry = datetime.fromisoformat(str(row[3]))
+        except (TypeError, ValueError):
+            return False
+        if expiry.tzinfo is None or expiry.astimezone(timezone.utc) <= datetime.now(timezone.utc):
+            return False
+        return int(row[1] or 0) == generation and hmac.compare_digest(str(row[0]), token)
 
     def heartbeat(self, task: DurableTask, *, lease_seconds: int = 300) -> None:
         if not isinstance(task, DurableTask) or not task.lease_token or task.lease_generation < 1:
