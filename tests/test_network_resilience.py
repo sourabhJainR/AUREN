@@ -5,6 +5,34 @@ from portable.execution_controller import ExecutionController
 from portable.network_resilience import NetworkUnavailable
 
 
+_CALLS = {}
+
+
+def offline_handler(payload):
+    _CALLS.setdefault("offline", []).append(payload.get("_auren_network_resume_checkpoint"))
+    return {"success": True, "evidence": ["network-recovered"]}
+
+
+def checkpoint_handler(payload):
+    _CALLS.setdefault("checkpoint", []).append(payload)
+    if len(_CALLS["checkpoint"]) == 1:
+        raise NetworkUnavailable(
+            "remote fetch interrupted", checkpoint={"cursor": "page-3", "etag": "v7"},
+            safe_to_resume=True,
+        )
+    checkpoint = payload["_auren_network_resume_checkpoint"]["checkpoint"]
+    assert checkpoint == {"cursor": "page-3", "etag": "v7"}
+    return {"success": True, "evidence": ["verified-resume"]}
+
+
+def ambiguous_handler(_payload):
+    _CALLS.setdefault("ambiguous", []).append("called")
+    raise NetworkUnavailable(
+        "connection dropped after request submission", checkpoint={"request_id": "r-1"},
+        safe_to_resume=False,
+    )
+
+
 def _controller(tmp_path: Path, online):
     controller = ExecutionController(tmp_path, network_status_provider=lambda: online["value"])
     return controller
@@ -12,14 +40,9 @@ def _controller(tmp_path: Path, online):
 
 def test_offline_task_waits_without_claim_and_resumes_same_identity(tmp_path: Path):
     online = {"value": False}
-    calls = []
-
-    def handler(payload):
-        calls.append(payload.get("_auren_network_resume_checkpoint"))
-        return {"success": True, "evidence": ["network-recovered"]}
-
+    _CALLS.pop("offline", None)
     controller = _controller(tmp_path, online)
-    controller.register_handler("tests.network_recovery_handler", handler, execution_class="read_only")
+    controller.register_handler("tests.test_network_resilience.offline_handler", offline_handler, execution_class="read_only")
     task = controller.submit(
         "tests.network_recovery_handler", {"requires_network": True, "intent": "fetch"},
         work_key="network-offline-same-task",
@@ -29,7 +52,7 @@ def test_offline_task_waits_without_claim_and_resumes_same_identity(tmp_path: Pa
     assert waiting is not None and waiting.state == "waiting_for_network"
     assert waiting.network_wait_reason
     assert controller.queue_admission_snapshot()["pending_tasks"] == 1
-    assert calls == []
+    assert _CALLS.get("offline", []) == []
 
     online["value"] = True
     assert controller.wake_waiting_network_tasks() == [task.id]
@@ -37,26 +60,14 @@ def test_offline_task_waits_without_claim_and_resumes_same_identity(tmp_path: Pa
     completed = controller.task(task.id)
     assert completed is not None and completed.state == "completed"
     assert completed.id == task.id
-    assert len(calls) == 1
+    assert len(_CALLS["offline"]) == 1
 
 
 def test_mid_operation_network_loss_persists_checkpoint_before_resume(tmp_path: Path):
     online = {"value": True}
-    calls = []
-
-    def handler(payload):
-        calls.append(payload)
-        if len(calls) == 1:
-            raise NetworkUnavailable(
-                "remote fetch interrupted", checkpoint={"cursor": "page-3", "etag": "v7"},
-                safe_to_resume=True,
-            )
-        checkpoint = payload["_auren_network_resume_checkpoint"]["checkpoint"]
-        assert checkpoint == {"cursor": "page-3", "etag": "v7"}
-        return {"success": True, "evidence": ["verified-resume"]}
-
+    _CALLS.pop("checkpoint", None)
     controller = _controller(tmp_path, online)
-    controller.register_handler("tests.network_checkpoint_handler", handler, execution_class="read_only")
+    controller.register_handler("tests.test_network_resilience.checkpoint_handler", checkpoint_handler, execution_class="read_only")
     task = controller.submit(
         "tests.network_checkpoint_handler", {"requires_network": True},
         work_key="network-checkpoint-resume",
@@ -69,22 +80,14 @@ def test_mid_operation_network_loss_persists_checkpoint_before_resume(tmp_path: 
     final = controller.task(task.id)
     assert final is not None and final.state == "completed"
     assert final.id == task.id
-    assert len(calls) == 2
+    assert len(_CALLS["checkpoint"]) == 2
 
 
 def test_ambiguous_remote_outcome_is_blocked_not_replayed(tmp_path: Path):
     online = {"value": True}
-    calls = []
-
-    def handler(_payload):
-        calls.append("called")
-        raise NetworkUnavailable(
-            "connection dropped after request submission", checkpoint={"request_id": "r-1"},
-            safe_to_resume=False,
-        )
-
+    _CALLS.pop("ambiguous", None)
     controller = _controller(tmp_path, online)
-    controller.register_handler("tests.network_ambiguous_handler", handler, execution_class="read_only")
+    controller.register_handler("tests.test_network_resilience.ambiguous_handler", ambiguous_handler, execution_class="read_only")
     task = controller.submit(
         "tests.network_ambiguous_handler", {"requires_network": True},
         work_key="network-ambiguous-no-replay",
@@ -93,7 +96,7 @@ def test_ambiguous_remote_outcome_is_blocked_not_replayed(tmp_path: Path):
     blocked = controller.task(task.id)
     assert blocked is not None and blocked.state == "blocked_reconciliation"
     controller.resume_pending(limit=10)
-    assert calls == ["called"]
+    assert _CALLS["ambiguous"] == ["called"]
 
 
 def test_network_monitor_persists_offline_and_recovery_state(tmp_path: Path, monkeypatch):
