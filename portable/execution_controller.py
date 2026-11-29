@@ -119,6 +119,7 @@ class DurableTask:
     lease_token: str | None = None
     deadline_at: str | None = None
     executor_wait_reason: str | None = None
+    network_wait_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -191,6 +192,7 @@ class ExecutionController:
         execution_plan_ci_provider: Callable[[CanonicalExecutionPlan], Sequence[Mapping[str, Any]]] | None = None,
         tool_schema_resolver: Callable[[str], Mapping[str, Any]] | None = None,
         executor_readiness_provider: Callable[[DurableTask], Any] | None = None,
+        network_status_provider: Callable[[], bool] | None = None,
     ) -> None:
         if max_pending_tasks is not None and (
             type(max_pending_tasks) is not int or not 1 <= max_pending_tasks <= 100000
@@ -227,6 +229,9 @@ class ExecutionController:
         # Trusted bootstrap supplies a provider backed by executor_readiness's
         # host-owned identity verifier. Task payloads can only add requirements.
         self._executor_readiness_provider = executor_readiness_provider
+        if network_status_provider is not None and not callable(network_status_provider):
+            raise TypeError("network_status_provider must be callable")
+        self._network_status_provider = network_status_provider
         if agent_assignment_verifier is not None and not callable(agent_assignment_verifier):
             raise TypeError("agent_assignment_verifier must be callable")
         # Host-owned verifier is injected by trusted bootstrap and re-used after restart.
@@ -422,6 +427,7 @@ class ExecutionController:
                 ("cancel_requested", "INTEGER NOT NULL DEFAULT 0"),
                 ("cancel_reason_digest", "TEXT"), ("deadline_at", "TEXT"),
                 ("deadline_seconds", "REAL"), ("executor_wait_reason", "TEXT"),
+                ("network_wait_reason", "TEXT"),
             ):
                 if column not in columns:
                     db.execute(f"ALTER TABLE tasks ADD COLUMN {column} {declaration}")
@@ -3120,10 +3126,28 @@ class ExecutionController:
                 "FROM tasks WHERE id=?",
                 (task_id,),
             ).fetchone()
-            if not row or row[3] in {"completed", "failed", "cancelled", "waiting_for_executor"}:
+            if not row or row[3] in {"completed", "failed", "cancelled", "waiting_for_executor", "waiting_for_network"}:
                 return None
             candidate = DurableTask(row[0], row[1], json.loads(row[2]), row[3], int(row[4]), row[5],
                                     lease_generation=int(row[7] or 0), deadline_at=row[8])
+            if candidate.payload.get("requires_network") is True:
+                provider = self._network_status_provider
+                try:
+                    online = provider() is True if callable(provider) else False
+                except Exception:
+                    online = False
+                if not online:
+                    reason = "network unavailable; task retained for safe resume"
+                    db.execute(
+                        "UPDATE tasks SET state='waiting_for_network',network_wait_reason=?,updated_at=?,"
+                        "heartbeat_at=NULL,lease_until=NULL,lease_token=NULL "
+                        "WHERE id=? AND state IN ('pending','running')",
+                        (reason, _now(), task_id),
+                    )
+                    db.commit()
+                    self._record_progress(task_id, "network_unavailable", state="waiting_for_network",
+                                          stage="connectivity", message=reason)
+                    return None
             ready, wait_reason = self._executor_readiness(candidate)
             if not ready:
                 db.execute(
@@ -4394,6 +4418,7 @@ class ExecutionController:
         self.reconcile_approval_waits()
         self.wake_due_quota_tasks(limit=limit)
         self.wake_waiting_executor_tasks(limit=max(limit, 100))
+        self.wake_waiting_network_tasks(limit=max(limit, 100))
         now = datetime.now(timezone.utc)
         with closing(sqlite3.connect(self.db_path)) as db, db:
             rows = db.execute(
@@ -6083,7 +6108,7 @@ class ExecutionController:
                     "SELECT state,COUNT(*) FROM tasks GROUP BY state"
                 ).fetchall()
             }
-        pending = counts.get("pending", 0) + counts.get("waiting_for_executor", 0)
+        pending = counts.get("pending", 0) + counts.get("waiting_for_executor", 0) + counts.get("waiting_for_network", 0)
         return {
             "scope": "execution_controller_database",
             "policy_version": QUEUE_ADMISSION_POLICY_VERSION,
