@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Callable
 
 from .execution_controller import ExecutionController
+from .network_resilience import NetworkConnectivityMonitor
 
 
 @dataclass(frozen=True)
@@ -32,12 +33,20 @@ class PersistentSupervisorDaemon:
         stale_after_seconds: int = 900,
         checkpoint_seconds: int = 300,
         max_tasks_per_tick: int = 20,
+        network_status_provider: Callable[[], bool] | None = None,
     ) -> None:
         if stale_after_seconds < 1 or checkpoint_seconds < 1:
             raise ValueError("daemon intervals must be positive")
         if max_tasks_per_tick < 1:
             raise ValueError("max_tasks_per_tick must be positive")
-        self.controller = ExecutionController(root)
+        if network_status_provider is not None and not callable(network_status_provider):
+            raise TypeError("network_status_provider must be callable")
+        self.network_monitor: NetworkConnectivityMonitor | None = None
+        if network_status_provider is None:
+            database_path = Path(root).expanduser().resolve() / ".auren" / "execution.sqlite3"
+            self.network_monitor = NetworkConnectivityMonitor(database_path)
+            network_status_provider = self.network_monitor.is_online
+        self.controller = ExecutionController(root, network_status_provider=network_status_provider)
         self.stale_after_seconds = stale_after_seconds
         self.checkpoint_seconds = checkpoint_seconds
         self.max_tasks_per_tick = max_tasks_per_tick
