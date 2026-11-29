@@ -47,7 +47,7 @@ class ExecutorWorkerRegistryTests(unittest.TestCase):
         self.assertEqual(result.state, "WAITING_FOR_EXECUTOR")
         self.assertFalse(result.eligible_worker_ids)
         with self.assertRaises(ExecutorIdentityError):
-            self.registry.register({"signature": "host-valid"}, observed_at=now)
+            self.registry.register({"signature": "host-valid"})
 
     def test_expired_registration_is_not_eligible(self):
         observed = datetime.now(timezone.utc) - timedelta(seconds=30)
