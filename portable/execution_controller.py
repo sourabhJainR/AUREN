@@ -3152,6 +3152,30 @@ class ExecutionController:
         # Claim under a write lock so two controllers cannot both observe
         # "pending" and execute the same side-effecting handler. Each claim
         # increments a fencing generation and receives a fresh unguessable token.
+        network_offline = False
+        provider = self._network_status_provider
+        if callable(provider):
+            with closing(sqlite3.connect(self.db_path)) as probe_db:
+                probe_row = probe_db.execute(
+                    "SELECT payload FROM tasks WHERE id=?", (task_id,)
+                ).fetchone()
+            if probe_row is not None:
+                try:
+                    probe_payload = json.loads(probe_row[0])
+                    if isinstance(probe_payload, Mapping) and probe_payload.get("requires_network") is True:
+                        network_offline = provider() is not True
+                except Exception:
+                    network_offline = True
+        else:
+            with closing(sqlite3.connect(self.db_path)) as probe_db:
+                probe_row = probe_db.execute(
+                    "SELECT payload FROM tasks WHERE id=?", (task_id,)
+                ).fetchone()
+            if probe_row is not None:
+                try:
+                    network_offline = json.loads(probe_row[0]).get("requires_network") is True
+                except Exception:
+                    network_offline = True
         pending_admission_lease: Any | None = None
         with closing(sqlite3.connect(self.db_path, timeout=10)) as db, db:
             db.execute("BEGIN IMMEDIATE")
@@ -3164,13 +3188,7 @@ class ExecutionController:
                 return None
             candidate = DurableTask(row[0], row[1], json.loads(row[2]), row[3], int(row[4]), row[5],
                                     lease_generation=int(row[7] or 0), deadline_at=row[8])
-            if candidate.payload.get("requires_network") is True:
-                provider = self._network_status_provider
-                try:
-                    online = provider() is True if callable(provider) else False
-                except Exception:
-                    online = False
-                if not online:
+            if candidate.payload.get("requires_network") is True and network_offline:
                     reason = "network unavailable; task retained for safe resume"
                     db.execute(
                         "UPDATE tasks SET state='waiting_for_network',network_wait_reason=?,updated_at=?,"
