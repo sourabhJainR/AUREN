@@ -3188,6 +3188,15 @@ class ExecutionController:
                 return None
             candidate = DurableTask(row[0], row[1], json.loads(row[2]), row[3], int(row[4]), row[5],
                                     lease_generation=int(row[7] or 0), deadline_at=row[8])
+            if row[3] == "running":
+                if not row[6]:
+                    return None
+                try:
+                    active_lease = datetime.fromisoformat(str(row[6]))
+                except ValueError:
+                    return None
+                if active_lease.tzinfo is None or active_lease > datetime.now(timezone.utc):
+                    return None
             if candidate.payload.get("requires_network") is True and network_offline:
                     reason = "network unavailable; task retained for safe resume"
                     db.execute(
