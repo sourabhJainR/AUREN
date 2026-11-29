@@ -195,3 +195,10 @@ def test_safe_checkpoint_survives_controller_restart_and_resumes_same_task(tmp_p
         "cursor": "page-3",
         "etag": "v7",
     }
+
+def test_network_recovery_does_not_probe_when_no_tasks_are_waiting(tmp_path: Path):
+    def unexpected_probe():
+        raise AssertionError("connectivity should not be probed without waiting network tasks")
+
+    controller = ExecutionController(tmp_path, network_status_provider=unexpected_probe)
+    assert controller.wake_waiting_network_tasks() == []
