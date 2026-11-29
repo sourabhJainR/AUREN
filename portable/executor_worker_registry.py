@@ -150,6 +150,25 @@ class ExecutorWorkerRegistry:
             )
             return cursor.rowcount == 1
 
+    def is_active(self, worker_id: str, *, required_capabilities: frozenset[str] = frozenset()) -> bool:
+        if not isinstance(worker_id, str) or not worker_id.strip():
+            return False
+        if not isinstance(required_capabilities, frozenset):
+            raise TypeError("required_capabilities must be a frozenset")
+        now = datetime.now(timezone.utc).isoformat()
+        with closing(sqlite3.connect(self.database_path, timeout=10)) as db:
+            row = db.execute(
+                "SELECT capabilities_json FROM executor_workers WHERE worker_id=? "
+                "AND revoked_at IS NULL AND expires_at>?",
+                (worker_id, now),
+            ).fetchone()
+        if row is None:
+            return False
+        try:
+            return required_capabilities.issubset(frozenset(json.loads(row[0])))
+        except (TypeError, ValueError, json.JSONDecodeError):
+            return False
+
     def observations(self, *, now: datetime | None = None) -> tuple[ExecutorObservation, ...]:
         current = self._timestamp(now)
         with closing(sqlite3.connect(self.database_path, timeout=10)) as db, db:
