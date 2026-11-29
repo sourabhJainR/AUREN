@@ -45,7 +45,7 @@ def test_offline_task_waits_without_claim_and_resumes_same_identity(tmp_path: Pa
     controller = _controller(tmp_path, online)
     controller.register_handler("tests.test_network_resilience.offline_handler", offline_handler, execution_class="read_only")
     task = controller.submit(
-        "tests.network_recovery_handler", {"requires_network": True, "intent": "fetch"},
+        "tests.test_network_resilience.offline_handler", {"requires_network": True, "intent": "fetch"},
         work_key="network-offline-same-task",
     )
     assert controller.run_once(task.id) is None
@@ -70,7 +70,7 @@ def test_mid_operation_network_loss_persists_checkpoint_before_resume(tmp_path: 
     controller = _controller(tmp_path, online)
     controller.register_handler("tests.test_network_resilience.checkpoint_handler", checkpoint_handler, execution_class="read_only")
     task = controller.submit(
-        "tests.network_checkpoint_handler", {"requires_network": True},
+        "tests.test_network_resilience.checkpoint_handler", {"requires_network": True},
         work_key="network-checkpoint-resume",
     )
     assert controller.run_once(task.id) is None
@@ -90,7 +90,7 @@ def test_ambiguous_remote_outcome_is_blocked_not_replayed(tmp_path: Path):
     controller = _controller(tmp_path, online)
     controller.register_handler("tests.test_network_resilience.ambiguous_handler", ambiguous_handler, execution_class="read_only")
     task = controller.submit(
-        "tests.network_ambiguous_handler", {"requires_network": True},
+        "tests.test_network_resilience.ambiguous_handler", {"requires_network": True},
         work_key="network-ambiguous-no-replay",
     )
     assert controller.run_once(task.id) is None
