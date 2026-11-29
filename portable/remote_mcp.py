@@ -659,6 +659,7 @@ class AurenMCPService:
             "attempts": task.attempts,
             "work_unit_id": task.work_unit_id, "deadline_at": task.deadline_at,
             "executor_wait_reason": _safe_text(task.executor_wait_reason, 500) if task.executor_wait_reason else None,
+            "network_wait_reason": _safe_text(task.network_wait_reason, 500) if task.network_wait_reason else None,
             "progress": _safe_value(progress),
         }
 
