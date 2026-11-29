@@ -1,0 +1,117 @@
+name: Durable External Execution Bridge
+
+on:
+  pull_request:
+    paths:
+      - 'portable/execution_controller.py'
+      - 'portable/vibe_coding_host.py'
+      - 'portable/remote_mcp.py'
+      - 'portable/progress_journal.py'
+      - 'portable/canonical_evidence_ledger.py'
+      - 'tests/test_execution_controller.py'
+      - 'tests/test_vibe_coding_host.py'
+      - 'tests/test_progress_journal.py'
+      - 'tests/test_canonical_evidence_ledger.py'
+      - 'tests/test_remote_mcp_*.py'
+      - '.github/workflows/durable-execution-bridge.yml'
+      - 'docs/DURABLE_EXECUTION_BRIDGE.md'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: durable-execution-bridge-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  design-and-regression:
+    name: Design advisor and controller integration tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout exact pull request head
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+
+      - name: Set up shared Python test environment
+        uses: ./.github/actions/python-test-setup
+        with:
+          python-version: '3.12'
+          install-uvicorn: 'true'
+
+      - name: Run mandatory repository design advisor
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          RUNNER_TEMP: ${{ runner.temp }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import subprocess
+          from pathlib import Path
+          from portable.engineering_design_guard import EngineeringDesignGuard
+
+          base = os.environ["BASE_SHA"]
+          head = os.environ["HEAD_SHA"]
+          changed = subprocess.check_output(
+              ["git", "diff", "--name-only", base, head], text=True
+          ).splitlines()
+          intent = (
+              "Implement the AUREN durable external execution bridge by extending "
+              "the canonical ExecutionController, VibeCodingHost, Remote MCP, "
+              "ProgressJournal and canonical evidence owners. Preserve Guard, "
+              "approval, budget, lease fencing, exact-SHA and rollback contracts. "
+              "Provide authenticated worker lifecycle, durable waiting/resume, "
+              "isolated execution and independently verified evidence. Do not add "
+              "a parallel queue, scheduler, task journal or evidence store."
+          )
+          result = EngineeringDesignGuard.recommend_approaches(
+              Path.cwd(), intent, changed, risk="critical"
+          )
+          result["changed_paths"] = changed
+          result["base_sha"] = base
+          result["head_sha"] = head
+          result["advisor"] = "EngineeringDesignGuard.recommend_approaches"
+          result["advisor_is_advisory"] = True
+          output = Path(os.environ["RUNNER_TEMP"]) / "durable-execution-design.json"
+          output.write_text(json.dumps(result, indent=2, sort_keys=True), encoding="utf-8")
+          print(json.dumps(result, indent=2, sort_keys=True))
+          if result.get("needs_stack_confirmation"):
+              raise SystemExit("Repository stack could not be established from checkout evidence")
+          if not result.get("recommendations"):
+              raise SystemExit("Design advisor returned no approach recommendations")
+          PY
+
+      - name: Compile canonical execution modules
+        run: |
+          python -m py_compile \
+            portable/execution_controller.py \
+            portable/vibe_coding_host.py \
+            portable/remote_mcp.py \
+            portable/progress_journal.py \
+            portable/canonical_evidence_ledger.py \
+            portable/engineering_design_guard.py
+
+      - name: Run controller, lease, guard and recovery regressions
+        run: python -m unittest tests.test_execution_controller tests.test_execution_controller_guard_policy tests.test_progress_journal -v
+
+      - name: Run Vibe Coding host and sandbox boundary regressions
+        run: python -m unittest tests.test_vibe_coding_host tests.test_governed_sandbox_execution tests.test_docker_isolated_evaluator -v
+
+      - name: Run Remote MCP authentication and task lifecycle regressions
+        run: python -m unittest tests.test_remote_mcp_service tests.test_remote_mcp_acceptance tests.test_remote_mcp_network_acceptance -v
+
+      - name: Run canonical evidence and exact-revision regressions
+        run: python -m unittest tests.test_canonical_evidence_ledger tests.test_evidence_gate_integration -v
+
+      - name: Publish design and execution evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: durable-execution-bridge-evidence-${{ github.event.pull_request.head.sha }}
+          path: ${{ runner.temp }}/durable-execution-design.json
+          if-no-files-found: warn
+          retention-days: 30
