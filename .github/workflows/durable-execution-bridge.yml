@@ -8,10 +8,12 @@ on:
       - 'portable/remote_mcp.py'
       - 'portable/progress_journal.py'
       - 'portable/canonical_evidence_ledger.py'
+      - 'portable/executor_readiness.py'
       - 'tests/test_execution_controller.py'
       - 'tests/test_vibe_coding_host.py'
       - 'tests/test_progress_journal.py'
       - 'tests/test_canonical_evidence_ledger.py'
+      - 'tests/test_executor_readiness.py'
       - 'tests/test_remote_mcp_*.py'
       - '.github/workflows/durable-execution-bridge.yml'
       - 'docs/DURABLE_EXECUTION_BRIDGE.md'
@@ -106,6 +108,9 @@ jobs:
 
       - name: Run canonical evidence and exact-revision regressions
         run: python -m unittest tests.test_canonical_evidence_ledger tests.test_evidence_gate_integration -v
+
+      - name: Run executor readiness policy regressions
+        run: python -m unittest tests.test_executor_readiness -v
 
       - name: Publish design and execution evidence
         if: always()
