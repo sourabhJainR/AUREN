@@ -7,6 +7,7 @@ can reconstruct them after a restart. Handler state and outcomes live in SQLite.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import importlib
 import inspect
 import json
@@ -4570,6 +4571,35 @@ class ExecutionController:
             idle_cycles=idle_cycles, stop_reason=stop_reason, trust_scores=tuple(scores),
             task_state_counts=tuple(sorted(state_counts.items())),
         )
+
+    def verify_executor_fence(self, fence: Mapping[str, Any]) -> bool:
+        """Verify a controller-issued worker fence against the live SQLite lease."""
+        if not isinstance(fence, Mapping):
+            return False
+        task_id = fence.get("task_id")
+        worker_id = fence.get("worker_id")
+        generation = fence.get("lease_generation")
+        token = fence.get("lease_token")
+        if (not isinstance(task_id, str) or not task_id.strip()
+                or not isinstance(worker_id, str) or not worker_id.strip()
+                or type(generation) is not int or generation < 1
+                or not isinstance(token, str) or len(token) < 32):
+            return False
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as db:
+            row = db.execute(
+                "SELECT lease_token,lease_generation,executor_worker_id,lease_until "
+                "FROM tasks WHERE id=? AND state='running'",
+                (task_id,),
+            ).fetchone()
+        if row is None or not row[0] or row[2] != worker_id:
+            return False
+        try:
+            expiry = datetime.fromisoformat(str(row[3]))
+        except (TypeError, ValueError):
+            return False
+        if expiry.tzinfo is None or expiry.astimezone(timezone.utc) <= datetime.now(timezone.utc):
+            return False
+        return int(row[1] or 0) == generation and hmac.compare_digest(str(row[0]), token)
 
     def heartbeat(self, task: DurableTask, *, lease_seconds: int = 300) -> None:
         if not isinstance(task, DurableTask) or not task.lease_token or task.lease_generation < 1:
