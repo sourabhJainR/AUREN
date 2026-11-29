@@ -47,3 +47,25 @@ controller = ExecutionController(
 
 Choose probe endpoints controlled by the deployment and appropriate for its
 network policy. Do not hard-code a single public DNS provider in production.
+
+## Always-on recovery while the host is running
+
+When AUREN is hosted through the Remote MCP ASGI service, its lifespan startup
+starts a dedicated durable-execution recovery worker alongside the existing
+trigger dispatcher. It calls the canonical controller's bounded
+`resume_pending(limit=10)` cycle at the configured dispatcher poll interval,
+including while the queue is idle. Each pass rechecks waiting network tasks and
+reconciles approval, quota, executor-readiness and eligible lease state. No new
+MCP request is required to wake a task after connectivity returns.
+
+The worker shares the service stop signal, is checked by the readiness endpoint,
+and is joined during graceful shutdown. If its thread exits unexpectedly, a
+subsequent service start recreates only the missing worker. Durable task and
+checkpoint state remains in the controller database, so a host restart resumes
+from stored state rather than creating replacement tasks.
+
+This is process-level supervision, not a guarantee that a stopped machine can
+run. Configure the MCP host itself as an OS-managed service with restart-on-
+failure so the ASGI lifespan starts again after a machine or process restart.
+The OS service manager is responsible for process resurrection; AUREN is
+responsible for task reconciliation once the process is alive.
