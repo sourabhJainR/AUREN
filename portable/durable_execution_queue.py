@@ -7,7 +7,8 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
-from enum import StrEnum
+from enum import Enum
+from contextlib import contextmanager
 import hashlib
 import hmac
 import json
@@ -17,7 +18,7 @@ from typing import Any, Mapping
 from uuid import uuid4
 
 
-class ExecutionState(StrEnum):
+class ExecutionState(str, Enum):
     WAITING = "waiting_for_executor"
     CLAIMED = "claimed"
     RUNNING = "running"
@@ -129,10 +130,14 @@ class DurableExecutionQueue:
                 checkpoint TEXT, receipt TEXT, failure TEXT)""")
             db.execute("CREATE INDEX IF NOT EXISTS execution_claim_idx ON execution_tasks(state,created_at)")
 
-    def _db(self) -> sqlite3.Connection:
+    @contextmanager
+    def _db(self):
         db = sqlite3.connect(self.database, timeout=30, isolation_level=None)
         db.row_factory = sqlite3.Row
-        return db
+        try:
+            yield db
+        finally:
+            db.close()
 
     def enqueue(self, envelope: ExecutionEnvelope, *, max_attempts: int = 3) -> str:
         if isinstance(max_attempts, bool) or not 1 <= max_attempts <= 20:
