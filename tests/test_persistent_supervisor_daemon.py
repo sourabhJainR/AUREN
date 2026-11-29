@@ -33,3 +33,44 @@ def test_idle_checkpoint_skips_redundant_review_writes(tmp_path):
         checkpoint = daemon.checkpoint()
     assert checkpoint.reviewed == 0
     assert checkpoint.healthy
+
+_DAEMON_NETWORK_CALLS = []
+
+
+def daemon_network_handler(_payload):
+    _DAEMON_NETWORK_CALLS.append("called")
+    return {"success": True, "evidence": ["daemon-network-recovered"]}
+
+
+def test_daemon_requeues_network_waiting_task_when_connectivity_returns(tmp_path):
+    online = {"value": False}
+    _DAEMON_NETWORK_CALLS.clear()
+    daemon = PersistentSupervisorDaemon(
+        tmp_path,
+        network_status_provider=lambda: online["value"],
+    )
+    handler = "tests.test_persistent_supervisor_daemon.daemon_network_handler"
+    daemon.controller.register_handler(handler, daemon_network_handler, execution_class="read_only")
+    task = daemon.controller.submit(
+        handler,
+        {"requires_network": True},
+        work_key="daemon-network-auto-recovery",
+    )
+
+    daemon.checkpoint()
+    waiting = daemon.controller.task(task.id)
+    assert waiting is not None and waiting.state == "waiting_for_network"
+    assert _DAEMON_NETWORK_CALLS == []
+
+    online["value"] = True
+    daemon.checkpoint()
+    completed = daemon.controller.task(task.id)
+    assert completed is not None and completed.state == "completed"
+    assert completed.id == task.id
+    assert _DAEMON_NETWORK_CALLS == ["called"]
+
+
+def test_daemon_uses_persistent_connectivity_monitor_by_default(tmp_path):
+    daemon = PersistentSupervisorDaemon(tmp_path)
+    assert daemon.network_monitor is not None
+    assert daemon.network_monitor.database_path == daemon.controller.db_path
