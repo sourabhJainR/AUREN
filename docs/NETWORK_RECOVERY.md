@@ -100,3 +100,23 @@ recovered attempt resumes the same Vibe host workflow/checkpoint.
 All identity, receipt, and fence verifier callbacks are trusted bootstrap
 dependencies. Missing or failed verification blocks execution; the worker never
 chooses its own canonical identity or declares its own success.
+
+## Persistent supervisor connectivity recovery
+
+`PersistentSupervisorDaemon` now wires a connectivity provider into the canonical
+`ExecutionController`. By default it creates `NetworkConnectivityMonitor`
+against the same `.auren/execution.sqlite3` database, so connectivity state
+and incidents survive daemon/controller restarts. Deployments with a trusted
+network health probe can inject `network_status_provider` instead.
+
+Each daemon checkpoint asks the controller to wake network-waiting tasks. A task
+returns to the pending queue only after the provider reports `True`; its task
+ID and durable handler checkpoint remain unchanged. Probe success is only a
+connectivity signal: the handler's authenticated operation receipt and existing
+idempotency/reconciliation rules still determine whether a remote effect
+succeeded. A missing or failing probe remains fail-closed for tasks marked
+`requires_network`.
+
+This recovery runs only while AUREN's own daemon is running. It does not keep an
+external chat client alive or guarantee process restart after the host itself
+stops; process/service management remains an operator deployment responsibility.
