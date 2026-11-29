@@ -3100,6 +3100,13 @@ class ExecutionController:
         """Requeue the same task only after the host connectivity probe is healthy."""
         if type(limit) is not int or not 1 <= limit <= 10000:
             raise ValueError("limit must be between 1 and 10000")
+        with closing(sqlite3.connect(self.db_path)) as db:
+            rows = db.execute(
+                "SELECT id FROM tasks WHERE state='waiting_for_network' ORDER BY updated_at LIMIT ?",
+                (limit,),
+            ).fetchall()
+        if not rows:
+            return []
         provider = self._network_status_provider
         if not callable(provider):
             return []
@@ -3108,11 +3115,6 @@ class ExecutionController:
                 return []
         except Exception:
             return []
-        with closing(sqlite3.connect(self.db_path)) as db:
-            rows = db.execute(
-                "SELECT id FROM tasks WHERE state='waiting_for_network' ORDER BY updated_at LIMIT ?",
-                (limit,),
-            ).fetchall()
         resumed = []
         for (task_id,) in rows:
             with closing(sqlite3.connect(self.db_path, timeout=10)) as db, db:
