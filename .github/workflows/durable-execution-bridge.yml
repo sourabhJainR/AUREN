@@ -20,6 +20,7 @@ on:
       - 'tests/test_executor_readiness.py'
       - 'tests/test_executor_worker_registry.py'
       - 'tests/test_fenced_executor_dispatch.py'
+      - 'tests/test_executor_controller_fenced_dispatch.py'
       - 'tests/test_execution_controller_executor_readiness.py'
       - 'tests/test_network_resilience.py'
       - 'tests/test_remote_mcp_*.py'
@@ -102,6 +103,7 @@ jobs:
             portable/network_resilience.py \
             portable/executor_worker_registry.py \
             portable/fenced_executor_dispatch.py \
+            portable/executor_worker_registry.py \
             portable/vibe_coding_host.py \
             portable/remote_mcp.py \
             portable/progress_journal.py \
@@ -124,7 +126,7 @@ jobs:
         run: python -m unittest tests.test_executor_readiness tests.test_execution_controller_executor_readiness -v
 
       - name: Run executor readiness, worker registry, and fenced dispatch regressions
-        run: python -m unittest tests.test_executor_readiness tests.test_execution_controller_executor_readiness tests.test_executor_worker_registry tests.test_fenced_executor_dispatch -v
+        run: python -m unittest tests.test_executor_readiness tests.test_execution_controller_executor_readiness tests.test_executor_worker_registry tests.test_fenced_executor_dispatch tests.test_executor_controller_fenced_dispatch -v
 
       - name: Run offline and network-loss recovery regressions
         run: python -m pytest tests/test_network_resilience.py -q
