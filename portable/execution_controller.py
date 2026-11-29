@@ -2887,7 +2887,7 @@ class ExecutionController:
                             "persisted queue-admission policy changed or is corrupt; new task admission is blocked"
                         )
                     pending_count = int(db.execute(
-                        "SELECT COUNT(*) FROM tasks WHERE state='pending'"
+                        "SELECT COUNT(*) FROM tasks WHERE state IN ('pending','waiting_for_executor')"
                     ).fetchone()[0])
                     if pending_count >= self.max_pending_tasks:
                         # This check shares the BEGIN IMMEDIATE transaction with task
@@ -2899,7 +2899,7 @@ class ExecutionController:
                         active_for_manager = 0
                         pending_for_manager = 0
                         rows = db.execute(
-                            "SELECT payload,state FROM tasks WHERE state IN ('pending','running')"
+                            "SELECT payload,state FROM tasks WHERE state IN ('pending','waiting_for_executor','running')"
                         ).fetchall()
                         for stored_json, stored_state in rows:
                             try:
@@ -2924,7 +2924,7 @@ class ExecutionController:
                                 )
                             if stored_assignment["manager_id"] == manager_id:
                                 active_for_manager += 1
-                                if stored_state == "pending":
+                                if stored_state in {"pending", "waiting_for_executor"}:
                                     pending_for_manager += 1
                         if active_for_manager >= max_active:
                             raise AgentDelegationLimitExceeded(
@@ -6078,7 +6078,7 @@ class ExecutionController:
                     "SELECT state,COUNT(*) FROM tasks GROUP BY state"
                 ).fetchall()
             }
-        pending = counts.get("pending", 0)
+        pending = counts.get("pending", 0) + counts.get("waiting_for_executor", 0)
         return {
             "scope": "execution_controller_database",
             "policy_version": QUEUE_ADMISSION_POLICY_VERSION,
