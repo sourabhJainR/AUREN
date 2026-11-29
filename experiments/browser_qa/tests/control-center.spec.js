@@ -84,6 +84,8 @@ test("filters, keyboard navigation, local planning card and mobile layout", asyn
   await page.locator("#filter").selectOption("waiting");
   await expect(page.locator("#sessions article")).toHaveCount(1);
   await expect(page.locator("#sessions h3")).toHaveText(hostileTitle);
+  await page.locator("#filter").selectOption("all");
+  await expect(page.locator("#sessions article")).toHaveCount(2);
 
   const sessionsNav = page.locator('nav button[data-view="sessions"]');
   await sessionsNav.focus();
@@ -92,7 +94,13 @@ test("filters, keyboard navigation, local planning card and mobile layout", asyn
   await expect(page.locator("#view-sessions")).toBeVisible();
   await page.locator("#allSessions button[data-session]").first().focus();
   await page.keyboard.press("Enter");
-  await expect(page.locator("#detail-QA-101")).toBeVisible();
+  await expect(page.locator("#allSessions .session").first().locator(".sessiondetail")).toBeVisible();
+  const duplicateIds = await page.locator("[id]").evaluateAll(elements => {
+    const counts = new Map();
+    elements.forEach(element => counts.set(element.id, (counts.get(element.id) || 0) + 1));
+    return [...counts.entries()].filter(([id, count]) => id && count > 1).map(([id]) => id);
+  });
+  expect(duplicateIds).toEqual([]);
 
   page.on("dialog", dialog => dialog.accept("Synthetic local planning card"));
   await page.locator("#newsession").click();
