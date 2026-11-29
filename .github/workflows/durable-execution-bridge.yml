@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - 'portable/execution_controller.py'
+      - 'portable/network_resilience.py'
       - 'portable/vibe_coding_host.py'
       - 'portable/remote_mcp.py'
       - 'portable/progress_journal.py'
@@ -15,6 +16,7 @@ on:
       - 'tests/test_canonical_evidence_ledger.py'
       - 'tests/test_executor_readiness.py'
       - 'tests/test_execution_controller_executor_readiness.py'
+      - 'tests/test_network_resilience.py'
       - 'tests/test_remote_mcp_*.py'
       - '.github/workflows/durable-execution-bridge.yml'
       - 'docs/DURABLE_EXECUTION_BRIDGE.md'
@@ -121,3 +123,4 @@ jobs:
           path: ${{ runner.temp }}/durable-execution-design.json
           if-no-files-found: warn
           retention-days: 30
+
