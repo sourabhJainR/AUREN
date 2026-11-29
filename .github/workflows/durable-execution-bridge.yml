@@ -11,11 +11,15 @@ on:
       - 'portable/progress_journal.py'
       - 'portable/canonical_evidence_ledger.py'
       - 'portable/executor_readiness.py'
+      - 'portable/executor_worker_registry.py'
+      - 'portable/fenced_executor_dispatch.py'
       - 'tests/test_execution_controller.py'
       - 'tests/test_vibe_coding_host.py'
       - 'tests/test_progress_journal.py'
       - 'tests/test_canonical_evidence_ledger.py'
       - 'tests/test_executor_readiness.py'
+      - 'tests/test_executor_worker_registry.py'
+      - 'tests/test_fenced_executor_dispatch.py'
       - 'tests/test_execution_controller_executor_readiness.py'
       - 'tests/test_network_resilience.py'
       - 'tests/test_remote_mcp_*.py'
@@ -96,6 +100,8 @@ jobs:
           python -m py_compile \
             portable/execution_controller.py \
             portable/network_resilience.py \
+            portable/executor_worker_registry.py \
+            portable/fenced_executor_dispatch.py \
             portable/vibe_coding_host.py \
             portable/remote_mcp.py \
             portable/progress_journal.py \
@@ -116,6 +122,9 @@ jobs:
 
       - name: Run executor readiness policy and controller lifecycle regressions
         run: python -m unittest tests.test_executor_readiness tests.test_execution_controller_executor_readiness -v
+
+      - name: Run executor readiness, worker registry, and fenced dispatch regressions
+        run: python -m unittest tests.test_executor_readiness tests.test_execution_controller_executor_readiness tests.test_executor_worker_registry tests.test_fenced_executor_dispatch -v
 
       - name: Run offline and network-loss recovery regressions
         run: python -m pytest tests/test_network_resilience.py -q
