@@ -118,6 +118,7 @@ class DurableTask:
     lease_generation: int = 0
     lease_token: str | None = None
     deadline_at: str | None = None
+    executor_wait_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -4834,10 +4835,14 @@ class ExecutionController:
     def task(self, task_id: str) -> DurableTask | None:
         with closing(sqlite3.connect(self.db_path)) as db, db:
             row = db.execute(
-                "SELECT id,handler,payload,state,attempts,work_unit_id,deadline_at FROM tasks WHERE id=?",
+                "SELECT id,handler,payload,state,attempts,work_unit_id,deadline_at,executor_wait_reason "
+                "FROM tasks WHERE id=?",
                 (task_id,),
             ).fetchone()
-        return DurableTask(row[0], row[1], json.loads(row[2]), row[3], int(row[4]), row[5], deadline_at=row[6]) if row else None
+        return DurableTask(
+            row[0], row[1], json.loads(row[2]), row[3], int(row[4]), row[5],
+            deadline_at=row[6], executor_wait_reason=row[7],
+        ) if row else None
 
 
     @staticmethod
