@@ -4265,6 +4265,18 @@ class ExecutionController:
                     result = self._invoke_consequential_with_ledger(task, handler)
                 else:
                     result = self._invoke_with_lease_heartbeat(task, handler)
+            if task.payload.get("required_executor_capabilities"):
+                verifier = self._executor_result_verifier
+                if not callable(verifier) or not isinstance(result, Mapping):
+                    raise PermissionError(
+                        "executor result is untrusted; host receipt verifier and structured receipt are required"
+                    )
+                try:
+                    verified = verifier(task, result)
+                except Exception as exc:
+                    raise PermissionError("host executor receipt verification failed") from exc
+                if verified is not True:
+                    raise PermissionError("executor receipt was not authenticated by the host")
             if canonical_plan is not None:
                 self._record_canonical_plan_acceptance(task, canonical_plan, result)
             if execution_class == "approval_gated":
