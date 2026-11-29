@@ -149,3 +149,49 @@ def test_offline_probe_never_revokes_another_workers_live_lease(tmp_path: Path):
     assert state == "running"
     assert token == claimed.lease_token
     assert generation == claimed.lease_generation
+
+
+def test_safe_checkpoint_survives_controller_restart_and_resumes_same_task(tmp_path: Path):
+    """A fresh controller process must resume the durable checkpoint, not replay from zero."""
+    online = {"value": True}
+    _CALLS.pop("checkpoint", None)
+
+    first_controller = _controller(tmp_path, online)
+    first_controller.register_handler(
+        "tests.test_network_resilience.checkpoint_handler",
+        checkpoint_handler,
+        execution_class="read_only",
+    )
+    submitted = first_controller.submit(
+        "tests.test_network_resilience.checkpoint_handler",
+        {"requires_network": True},
+        work_key="network-checkpoint-process-restart",
+    )
+    assert first_controller.run_once(submitted.id) is None
+
+    interrupted = first_controller.task(submitted.id)
+    assert interrupted is not None
+    assert interrupted.state == "waiting_for_network"
+    assert interrupted.payload["_auren_network_resume_checkpoint"]["checkpoint"] == {
+        "cursor": "page-3",
+        "etag": "v7",
+    }
+
+    # Re-open the same durable controller database as a new service instance.
+    restarted_controller = _controller(tmp_path, online)
+    restarted_controller.register_handler(
+        "tests.test_network_resilience.checkpoint_handler",
+        checkpoint_handler,
+        execution_class="read_only",
+    )
+    restarted_controller.resume_pending(limit=1)
+
+    resumed = restarted_controller.task(submitted.id)
+    assert resumed is not None
+    assert resumed.id == submitted.id
+    assert resumed.state == "completed"
+    assert len(_CALLS["checkpoint"]) == 2
+    assert _CALLS["checkpoint"][1]["_auren_network_resume_checkpoint"]["checkpoint"] == {
+        "cursor": "page-3",
+        "etag": "v7",
+    }
