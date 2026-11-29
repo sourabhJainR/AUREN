@@ -48,7 +48,7 @@ async function installSyntheticRoutes(page, { failSnapshot = false } = {}) {
       return route.fulfill({ status: 200, contentType: "application/json", body: '{"trace_count":0,"status_counts":{}}' });
     }
     if (pathname === "/api/health") {
-      return route.fulfill({ status: 200, contentType: "application/json", body: '{"status":"healthy"}' });
+      return route.fulfill({ status: 200, contentType: "application/json", body: '{"status":"ok","readiness":"ready"}' });
     }
     if (pathname === "/api/approvals") {
       return route.fulfill({ status: 200, contentType: "application/json", body: '{"status":"available","approvals":[]}' });
