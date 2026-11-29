@@ -6,6 +6,7 @@ import os
 import sqlite3
 from contextlib import closing
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -956,6 +957,19 @@ class RemoteMCPASGITests(unittest.TestCase):
         status, _, body = self.request(method="GET", path="/readyz", body=None)
         self.assertEqual(200, status)
         self.assertEqual({"status": "ok"}, json.loads(body))
+
+    def test_start_runs_durable_recovery_polling_without_requests(self):
+        observed = threading.Event()
+
+        def poll(**kwargs):
+            observed.set()
+            return []
+
+        with patch.object(self.service.controller, "resume_pending", side_effect=poll):
+            self.service.start()
+            self.assertTrue(observed.wait(timeout=2))
+            self.assertTrue(self.service._execution_worker.is_alive())
+            self.service.close()
 
     def test_host_allowlist_rejects_unapproved_port(self):
         status, _, _ = self.request(
