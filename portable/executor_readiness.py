@@ -58,7 +58,7 @@ def evaluate_executor_readiness(
     requirement: ExecutorRequirement,
     observations: Iterable[ExecutorObservation],
     *,
-    verify_identity: Callable[[ExecutorObservation], bool],
+    verify_identity: Callable[[ExecutorObservation], bool] | None = None,
     now: datetime | None = None,
 ) -> ExecutorReadiness:
     """Evaluate fresh, authenticated workers; never trust worker self-assertion.
