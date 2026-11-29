@@ -25,6 +25,7 @@ def test_missing_executor_keeps_task_durable_and_resumes_same_identity(tmp_path:
     assert waiting is not None
     assert waiting.state == "waiting_for_executor"
     assert waiting.id == task.id
+    assert controller.queue_admission_snapshot()["pending_tasks"] == 1
     assert calls == []
 
     readiness.update(state="READY", eligible_worker_ids=("worker-a",), reason="")
