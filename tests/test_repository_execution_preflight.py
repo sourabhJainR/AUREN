@@ -310,6 +310,13 @@ class RepositoryExecutionPreflightTests(unittest.TestCase):
                 "REQ-1", "Requirement", "src/a.py", "test_positive", "test_negative",
                 "browser_test", AcceptanceStatus.PASSED, "urn:test:1", "b" * 40),))
 
+    def test_acceptance_matrix_rejects_invalid_row_types(self):
+        for invalid in (None, "row", {"requirement_id": "REQ-1"}):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(
+                TypeError, "AcceptanceRow instances"
+            ):
+                AcceptanceMatrix("acme/product", SHA, (invalid,))
+
     def test_acceptance_matrix_rejects_mutable_row_collections(self):
         row = AcceptanceRow(
             "REQ-1", "Requirement", "", "", "", "",
