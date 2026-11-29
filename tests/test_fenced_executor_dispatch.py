@@ -62,3 +62,28 @@ def test_dispatch_rejects_unverified_host_receipt():
         pass
     else:
         raise AssertionError("worker-authored success must not be accepted")
+
+def test_local_vibe_host_adapter_binds_workflow_to_task_and_lease_generation():
+    from portable.fenced_executor_dispatch import LocalVibeCodingHostExecutor
+
+    class Host:
+        def __init__(self):
+            self.calls = []
+
+        def run(self, workflow_id, intent, *, execution_plan=None):
+            self.calls.append((workflow_id, intent, execution_plan))
+            return {
+                "schema_version": "auren-vibe-host-run-v1",
+                "workflow_id": workflow_id,
+                "digest": "a" * 64,
+                "run_status": "accepted",
+            }
+
+    host = Host()
+    adapter = LocalVibeCodingHostExecutor(host)
+    payload = _payload()
+    payload["execution_plan"] = {"revision": "abc"}
+    result = adapter(payload)
+    assert result["host_receipt_digest"] == "a" * 64
+    assert host.calls[0][1:] == ("run governed work", {"revision": "abc"})
+    assert host.calls[0][0].startswith("exec-")
