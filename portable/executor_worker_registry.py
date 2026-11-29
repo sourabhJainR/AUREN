@@ -171,6 +171,17 @@ class ExecutorWorkerRegistry:
             ))
         return tuple(result)
 
+    def for_task(self, task: Any) -> ExecutorReadiness:
+        """Controller-compatible provider; requirements are task intent, not worker claims."""
+        payload = getattr(task, "payload", None)
+        required = payload.get("required_executor_capabilities", ()) if isinstance(payload, Mapping) else ()
+        if not isinstance(required, (list, tuple, set, frozenset)):
+            raise ValueError("task executor capability requirements are malformed")
+        normalized = frozenset(item.strip() for item in required if isinstance(item, str) and item.strip())
+        if len(normalized) != len(required):
+            raise ValueError("task executor capability requirements are malformed")
+        return self.readiness(ExecutorRequirement(normalized))
+
     def readiness(
         self,
         requirement: ExecutorRequirement,
