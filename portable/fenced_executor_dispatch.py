@@ -6,6 +6,7 @@ fence and accepts output only after a host receipt verifier approves it.
 from __future__ import annotations
 
 import hashlib
+from threading import Lock
 from typing import Any, Callable, Mapping
 
 
@@ -100,3 +101,32 @@ class FencedExecutorDispatch:
         if self.receipt_verifier(fence, result) is not True:
             raise PermissionError("Vibe Coding host receipt failed host authentication")
         return dict(result)
+
+_dispatch_lock = Lock()
+_dispatch_adapter: "FencedExecutorDispatch | None" = None
+
+
+def configure_fenced_executor_dispatch(adapter: "FencedExecutorDispatch") -> None:
+    """Install the trusted host adapter before the durable controller starts.
+
+    Configuration is one-way within a process. A second, different adapter is
+    rejected so an untrusted task cannot replace the host executor at runtime.
+    The host bootstrap repeats this step after every process restart.
+    """
+    if not isinstance(adapter, FencedExecutorDispatch):
+        raise TypeError("trusted FencedExecutorDispatch adapter is required")
+    global _dispatch_adapter
+    with _dispatch_lock:
+        if _dispatch_adapter is not None and _dispatch_adapter is not adapter:
+            raise RuntimeError("fenced executor adapter is already configured")
+        _dispatch_adapter = adapter
+
+
+def fenced_executor_handler(payload: Mapping[str, Any]) -> Mapping[str, Any]:
+    """Importable durable handler registered by trusted host bootstrap."""
+    with _dispatch_lock:
+        adapter = _dispatch_adapter
+    if adapter is None:
+        raise PermissionError("trusted fenced executor host adapter is not configured")
+    return adapter(payload)
+
