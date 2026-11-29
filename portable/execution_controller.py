@@ -34,6 +34,7 @@ from .evidence_gate import EvidenceCheck
 from .evidence_gate_integration import EvidenceGateIntegration, IntegratedEvidenceReceipt
 from .persistent_memory import PersistentMemory
 from .progress_journal import ProgressJournal
+from .network_resilience import NetworkUnavailable
 from .provider_operation_lifecycle import ProviderOutcomeBlocked
 from .durable_approval import ApprovalPending, InvalidApprovalTransition
 from .workflow_profile import WorkflowProfile, delivery_mode_allows, infer_delivery_action, resolve_profile
@@ -4315,10 +4316,7 @@ class ExecutionController:
         except ApprovalPending as exc:
             self._pause_for_approval(task, exc)
             return None
-        except Exception as exc:
-            from .network_resilience import NetworkUnavailable
-            if not isinstance(exc, NetworkUnavailable):
-                raise
+        except NetworkUnavailable as exc:
             if not exc.safe_to_resume:
                 if not self._finalize_claim(task, "blocked_reconciliation"):
                     raise LeaseLostError("task lease lost while blocking ambiguous network outcome") from exc
