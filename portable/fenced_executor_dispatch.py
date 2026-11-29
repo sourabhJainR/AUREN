@@ -31,9 +31,10 @@ class LocalVibeCodingHostExecutor:
             raise ValueError("fenced lease generation is required")
         if not isinstance(intent, str) or not intent.strip():
             raise ValueError("Vibe Coding intent is required")
-        workflow_id = "exec-" + hashlib.sha256(
-            f"{task_id}:{generation}".encode("utf-8")
-        ).hexdigest()[:32]
+        # The workflow identity is stable across lease generations so a
+        # recovered task resumes the same Vibe host checkpoint instead of
+        # creating a second workflow after a lost acknowledgement.
+        workflow_id = "exec-" + hashlib.sha256(task_id.encode("utf-8")).hexdigest()[:32]
         report = self.vibe_host.run(
             workflow_id, intent,
             execution_plan=payload.get("execution_plan"),
