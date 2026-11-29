@@ -69,3 +69,34 @@ run. Configure the MCP host itself as an OS-managed service with restart-on-
 failure so the ASGI lifespan starts again after a machine or process restart.
 The OS service manager is responsible for process resurrection; AUREN is
 responsible for task reconciliation once the process is alive.
+
+## Authenticated worker and Vibe Coding host bootstrap
+
+The worker registry is an identity/capability registry only. It uses the same
+`.auren/execution.sqlite3` file as the canonical controller and does not own a
+queue. Create it with a trusted host identity verifier, then inject
+`registry.for_task` as `executor_readiness_provider`. The verifier must derive
+the canonical worker ID and capabilities from host-authenticated credentials or
+attestation; never forward worker-supplied identity or capability fields as
+claims.
+
+For executor-bound tasks, inject a host receipt verifier as
+`executor_result_verifier`. Construct `LocalVibeCodingHostExecutor` around the
+configured Vibe Coding host, wrap it in `FencedExecutorDispatch` with the registry,
+`controller.verify_executor_fence`, and a cryptographic host receipt verifier,
+then call `configure_fenced_executor_dispatch` before starting the supervisor.
+Register the importable handler reference
+`portable.fenced_executor_dispatch:fenced_executor_handler`.
+
+The controller chooses an eligible worker from the host-verified registry and
+persists that worker ID with the task lease. Dispatch receives the original task
+ID, worker ID, lease generation, and fencing token. The adapter checks the live
+lease and worker registration before and after the Vibe host invocation, and
+requires the host receipt verifier to approve the result. The controller performs
+a second result-verification gate before marking the task complete. The Vibe
+workflow ID is derived from the stable task ID, not the lease generation, so a
+recovered attempt resumes the same Vibe host workflow/checkpoint.
+
+All identity, receipt, and fence verifier callbacks are trusted bootstrap
+dependencies. Missing or failed verification blocks execution; the worker never
+chooses its own canonical identity or declares its own success.
