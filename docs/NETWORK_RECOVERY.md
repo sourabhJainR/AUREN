@@ -109,7 +109,7 @@ against the same `.auren/execution.sqlite3` database, so connectivity state
 and incidents survive daemon/controller restarts. Deployments with a trusted
 network health probe can inject `network_status_provider` instead.
 
-Each daemon checkpoint asks the controller to wake network-waiting tasks. A task
+Each daemon checkpoint asks the controller to wake network-waiting tasks. The controller checks for waiting work before probing, so idle local-only runs do not generate connectivity traffic. A task
 returns to the pending queue only after the provider reports `True`; its task
 ID and durable handler checkpoint remain unchanged. Probe success is only a
 connectivity signal: the handler's authenticated operation receipt and existing
