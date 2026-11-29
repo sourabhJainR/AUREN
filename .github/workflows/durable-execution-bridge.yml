@@ -4,17 +4,25 @@ on:
   pull_request:
     paths:
       - 'portable/execution_controller.py'
+      - 'portable/network_resilience.py'
+      - 'docs/NETWORK_RECOVERY.md'
       - 'portable/vibe_coding_host.py'
       - 'portable/remote_mcp.py'
       - 'portable/progress_journal.py'
       - 'portable/canonical_evidence_ledger.py'
       - 'portable/executor_readiness.py'
+      - 'portable/executor_worker_registry.py'
+      - 'portable/fenced_executor_dispatch.py'
       - 'tests/test_execution_controller.py'
       - 'tests/test_vibe_coding_host.py'
       - 'tests/test_progress_journal.py'
       - 'tests/test_canonical_evidence_ledger.py'
       - 'tests/test_executor_readiness.py'
+      - 'tests/test_executor_worker_registry.py'
+      - 'tests/test_fenced_executor_dispatch.py'
+      - 'tests/test_executor_controller_fenced_dispatch.py'
       - 'tests/test_execution_controller_executor_readiness.py'
+      - 'tests/test_network_resilience.py'
       - 'tests/test_remote_mcp_*.py'
       - '.github/workflows/durable-execution-bridge.yml'
       - 'docs/DURABLE_EXECUTION_BRIDGE.md'
@@ -92,6 +100,10 @@ jobs:
         run: |
           python -m py_compile \
             portable/execution_controller.py \
+            portable/network_resilience.py \
+            portable/executor_worker_registry.py \
+            portable/fenced_executor_dispatch.py \
+            portable/executor_worker_registry.py \
             portable/vibe_coding_host.py \
             portable/remote_mcp.py \
             portable/progress_journal.py \
@@ -113,6 +125,12 @@ jobs:
       - name: Run executor readiness policy and controller lifecycle regressions
         run: python -m unittest tests.test_executor_readiness tests.test_execution_controller_executor_readiness -v
 
+      - name: Run executor readiness, worker registry, and fenced dispatch regressions
+        run: python -m unittest tests.test_executor_readiness tests.test_execution_controller_executor_readiness tests.test_executor_worker_registry tests.test_fenced_executor_dispatch tests.test_executor_controller_fenced_dispatch -v
+
+      - name: Run offline and network-loss recovery regressions
+        run: python -m pytest tests/test_network_resilience.py -q
+
       - name: Publish design and execution evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -121,3 +139,4 @@ jobs:
           path: ${{ runner.temp }}/durable-execution-design.json
           if-no-files-found: warn
           retention-days: 30
+

@@ -361,3 +361,7 @@ This inventory is a reviewed callsite disposition, not proof of OS-level
 process isolation or a substitute for independent egress and credential
 controls. Keep the inventory tripwire enabled and review any change to argv,
 environment inheritance, launch order, or cleanup behavior.
+
+## Network recovery probe disposition
+
+`portable/network_resilience.py::NetworkConnectivityMonitor.probe` is an explicit bounded TCP reachability probe. It uses deployment-configured endpoints, a per-connection timeout, and a minimum interval between probes. Its result is advisory only: it does not establish remote service health, TLS/application correctness, or whether a remote side effect committed. Consequential operations still require provider idempotency, operation lookup, and authenticated receipts. This probe is not a replacement for `guarded_network` when performing application-level HTTP requests.

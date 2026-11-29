@@ -7,6 +7,7 @@ can reconstruct them after a restart. Handler state and outcomes live in SQLite.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import importlib
 import inspect
 import json
@@ -34,6 +35,7 @@ from .evidence_gate import EvidenceCheck
 from .evidence_gate_integration import EvidenceGateIntegration, IntegratedEvidenceReceipt
 from .persistent_memory import PersistentMemory
 from .progress_journal import ProgressJournal
+from .network_resilience import NetworkUnavailable
 from .provider_operation_lifecycle import ProviderOutcomeBlocked
 from .durable_approval import ApprovalPending, InvalidApprovalTransition
 from .workflow_profile import WorkflowProfile, delivery_mode_allows, infer_delivery_action, resolve_profile
@@ -119,6 +121,8 @@ class DurableTask:
     lease_token: str | None = None
     deadline_at: str | None = None
     executor_wait_reason: str | None = None
+    network_wait_reason: str | None = None
+    executor_worker_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -191,6 +195,8 @@ class ExecutionController:
         execution_plan_ci_provider: Callable[[CanonicalExecutionPlan], Sequence[Mapping[str, Any]]] | None = None,
         tool_schema_resolver: Callable[[str], Mapping[str, Any]] | None = None,
         executor_readiness_provider: Callable[[DurableTask], Any] | None = None,
+        network_status_provider: Callable[[], bool] | None = None,
+        executor_result_verifier: Callable[[DurableTask, Mapping[str, Any]], bool] | None = None,
     ) -> None:
         if max_pending_tasks is not None and (
             type(max_pending_tasks) is not int or not 1 <= max_pending_tasks <= 100000
@@ -227,6 +233,12 @@ class ExecutionController:
         # Trusted bootstrap supplies a provider backed by executor_readiness's
         # host-owned identity verifier. Task payloads can only add requirements.
         self._executor_readiness_provider = executor_readiness_provider
+        if network_status_provider is not None and not callable(network_status_provider):
+            raise TypeError("network_status_provider must be callable")
+        self._network_status_provider = network_status_provider
+        if executor_result_verifier is not None and not callable(executor_result_verifier):
+            raise TypeError("executor_result_verifier must be callable")
+        self._executor_result_verifier = executor_result_verifier
         if agent_assignment_verifier is not None and not callable(agent_assignment_verifier):
             raise TypeError("agent_assignment_verifier must be callable")
         # Host-owned verifier is injected by trusted bootstrap and re-used after restart.
@@ -422,6 +434,7 @@ class ExecutionController:
                 ("cancel_requested", "INTEGER NOT NULL DEFAULT 0"),
                 ("cancel_reason_digest", "TEXT"), ("deadline_at", "TEXT"),
                 ("deadline_seconds", "REAL"), ("executor_wait_reason", "TEXT"),
+                ("network_wait_reason", "TEXT"), ("executor_worker_id", "TEXT"),
             ):
                 if column not in columns:
                     db.execute(f"ALTER TABLE tasks ADD COLUMN {column} {declaration}")
@@ -2311,6 +2324,13 @@ class ExecutionController:
             payload["_auren_execution_context"] = {
                 "task_id": task.id, "work_unit_id": task.work_unit_id, "attempt": task.attempts,
             }
+        if task.payload.get("required_executor_capabilities"):
+            if not task.executor_worker_id or not task.lease_token or task.lease_generation < 1:
+                raise LeaseLostError("executor dispatch lacks a selected worker or current lease fence")
+            payload["auren_executor_fence"] = {
+                "task_id": task.id, "worker_id": task.executor_worker_id,
+                "lease_generation": task.lease_generation, "lease_token": task.lease_token,
+            }
         return payload
 
     def _verify_workflow_profile_binding(self, task: DurableTask) -> None:
@@ -2888,7 +2908,7 @@ class ExecutionController:
                             "persisted queue-admission policy changed or is corrupt; new task admission is blocked"
                         )
                     pending_count = int(db.execute(
-                        "SELECT COUNT(*) FROM tasks WHERE state IN ('pending','waiting_for_executor')"
+                        "SELECT COUNT(*) FROM tasks WHERE state IN ('pending','waiting_for_executor','waiting_for_network')"
                     ).fetchone()[0])
                     if pending_count >= self.max_pending_tasks:
                         # This check shares the BEGIN IMMEDIATE transaction with task
@@ -2900,7 +2920,7 @@ class ExecutionController:
                         active_for_manager = 0
                         pending_for_manager = 0
                         rows = db.execute(
-                            "SELECT payload,state FROM tasks WHERE state IN ('pending','waiting_for_executor','running')"
+                            "SELECT payload,state FROM tasks WHERE state IN ('pending','waiting_for_executor','waiting_for_network','running')"
                         ).fetchall()
                         for stored_json, stored_state in rows:
                             try:
@@ -3056,23 +3076,58 @@ class ExecutionController:
             row = db.execute("SELECT cancel_requested FROM tasks WHERE id=?", (task_id,)).fetchone()
         return bool(row and row[0])
 
-    def _executor_readiness(self, task: DurableTask) -> tuple[bool, str]:
+    def _executor_readiness(self, task: DurableTask) -> tuple[bool, str, str | None]:
         required = task.payload.get("required_executor_capabilities", ())
         if not required:
-            return True, ""
+            return True, "", None
         provider = self._executor_readiness_provider
         if not callable(provider):
-            return False, "trusted executor readiness provider is unavailable"
+            return False, "trusted executor readiness provider is unavailable", None
         try:
             result = provider(task)
             state = result.get("state") if isinstance(result, Mapping) else getattr(result, "state", None)
             eligible = result.get("eligible_worker_ids", ()) if isinstance(result, Mapping) else getattr(result, "eligible_worker_ids", ())
             reason = result.get("reason", "") if isinstance(result, Mapping) else getattr(result, "reason", "")
             if state == "READY" and isinstance(eligible, (list, tuple)) and eligible:
-                return True, ""
-            return False, str(reason or "no authenticated executor satisfies required capabilities")[:500]
+                worker_ids = sorted(item for item in eligible if isinstance(item, str) and item.strip())
+                if worker_ids:
+                    return True, "", worker_ids[0]
+            return False, str(reason or "no authenticated executor satisfies required capabilities")[:500], None
         except Exception as exc:
-            return False, f"executor readiness unavailable: {type(exc).__name__}"
+            return False, f"executor readiness unavailable: {type(exc).__name__}", None
+
+    def wake_waiting_network_tasks(self, *, limit: int = 100) -> list[str]:
+        """Requeue the same task only after the host connectivity probe is healthy."""
+        if type(limit) is not int or not 1 <= limit <= 10000:
+            raise ValueError("limit must be between 1 and 10000")
+        provider = self._network_status_provider
+        if not callable(provider):
+            return []
+        try:
+            if provider() is not True:
+                return []
+        except Exception:
+            return []
+        with closing(sqlite3.connect(self.db_path)) as db:
+            rows = db.execute(
+                "SELECT id FROM tasks WHERE state='waiting_for_network' ORDER BY updated_at LIMIT ?",
+                (limit,),
+            ).fetchall()
+        resumed = []
+        for (task_id,) in rows:
+            with closing(sqlite3.connect(self.db_path, timeout=10)) as db, db:
+                cursor = db.execute(
+                    "UPDATE tasks SET state='pending',network_wait_reason=NULL,updated_at=? "
+                    "WHERE id=? AND state='waiting_for_network'",
+                    (_now(), task_id),
+                )
+            if cursor.rowcount == 1:
+                self._record_progress(
+                    task_id, "network_restored", state="queued", stage="connectivity",
+                    message="Connectivity restored; resuming from the durable task checkpoint.",
+                )
+                resumed.append(str(task_id))
+        return resumed
 
     def wake_waiting_executor_tasks(self, *, limit: int = 100) -> list[str]:
         """Requeue waiting tasks in place after trusted readiness is restored."""
@@ -3087,7 +3142,7 @@ class ExecutionController:
         for row in rows:
             task = DurableTask(row[0], row[1], json.loads(row[2]), "waiting_for_executor",
                                int(row[3]), row[4], deadline_at=row[5])
-            ready, reason = self._executor_readiness(task)
+            ready, reason, _worker_id = self._executor_readiness(task)
             if not ready:
                 with closing(sqlite3.connect(self.db_path)) as db, db:
                     db.execute(
@@ -3112,6 +3167,30 @@ class ExecutionController:
         # Claim under a write lock so two controllers cannot both observe
         # "pending" and execute the same side-effecting handler. Each claim
         # increments a fencing generation and receives a fresh unguessable token.
+        network_offline = False
+        provider = self._network_status_provider
+        if callable(provider):
+            with closing(sqlite3.connect(self.db_path)) as probe_db:
+                probe_row = probe_db.execute(
+                    "SELECT payload FROM tasks WHERE id=?", (task_id,)
+                ).fetchone()
+            if probe_row is not None:
+                try:
+                    probe_payload = json.loads(probe_row[0])
+                    if isinstance(probe_payload, Mapping) and probe_payload.get("requires_network") is True:
+                        network_offline = provider() is not True
+                except Exception:
+                    network_offline = True
+        else:
+            with closing(sqlite3.connect(self.db_path)) as probe_db:
+                probe_row = probe_db.execute(
+                    "SELECT payload FROM tasks WHERE id=?", (task_id,)
+                ).fetchone()
+            if probe_row is not None:
+                try:
+                    network_offline = json.loads(probe_row[0]).get("requires_network") is True
+                except Exception:
+                    network_offline = True
         pending_admission_lease: Any | None = None
         with closing(sqlite3.connect(self.db_path, timeout=10)) as db, db:
             db.execute("BEGIN IMMEDIATE")
@@ -3120,11 +3199,32 @@ class ExecutionController:
                 "FROM tasks WHERE id=?",
                 (task_id,),
             ).fetchone()
-            if not row or row[3] in {"completed", "failed", "cancelled", "waiting_for_executor"}:
+            if not row or row[3] in {"completed", "failed", "cancelled", "waiting_for_executor", "waiting_for_network"}:
                 return None
             candidate = DurableTask(row[0], row[1], json.loads(row[2]), row[3], int(row[4]), row[5],
                                     lease_generation=int(row[7] or 0), deadline_at=row[8])
-            ready, wait_reason = self._executor_readiness(candidate)
+            if row[3] == "running":
+                if not row[6]:
+                    return None
+                try:
+                    active_lease = datetime.fromisoformat(str(row[6]))
+                except ValueError:
+                    return None
+                if active_lease.tzinfo is None or active_lease > datetime.now(timezone.utc):
+                    return None
+            if candidate.payload.get("requires_network") is True and network_offline:
+                    reason = "network unavailable; task retained for safe resume"
+                    db.execute(
+                        "UPDATE tasks SET state='waiting_for_network',network_wait_reason=?,updated_at=?,"
+                        "heartbeat_at=NULL,lease_until=NULL,lease_token=NULL "
+                        "WHERE id=? AND state IN ('pending','running')",
+                        (reason, _now(), task_id),
+                    )
+                    db.commit()
+                    self._record_progress(task_id, "network_unavailable", state="waiting_for_network",
+                                          stage="connectivity", message=reason)
+                    return None
+            ready, wait_reason, selected_worker_id = self._executor_readiness(candidate)
             if not ready:
                 db.execute(
                     "UPDATE tasks SET state='waiting_for_executor',executor_wait_reason=?,updated_at=?,"
@@ -3160,8 +3260,8 @@ class ExecutionController:
             lease = (now_dt + timedelta(minutes=5)).isoformat()
             cursor = db.execute(
                 "UPDATE tasks SET state='running',attempts=?,updated_at=?,heartbeat_at=?,lease_until=?,"
-                "lease_generation=?,lease_token=? WHERE id=? AND state IN ('pending','running') AND lease_generation=?",
-                (attempts, now, now, lease, generation, token, task_id, int(row[7] or 0)),
+                "lease_generation=?,lease_token=?,executor_worker_id=? WHERE id=? AND state IN ('pending','running') AND lease_generation=?",
+                (attempts, now, now, lease, generation, token, selected_worker_id, task_id, int(row[7] or 0)),
             )
             if cursor.rowcount != 1:
                 if pending_admission_lease is not None:
@@ -3188,6 +3288,7 @@ class ExecutionController:
         task = DurableTask(
             row[0], row[1], json.loads(row[2]), "running", attempts, row[5],
             lease_generation=generation, lease_token=token, deadline_at=row[8],
+            executor_worker_id=selected_worker_id,
         )
         self._record_progress(
             task.id, "attempt_started", state="running", stage="dispatch",
@@ -4249,6 +4350,18 @@ class ExecutionController:
                     result = self._invoke_consequential_with_ledger(task, handler)
                 else:
                     result = self._invoke_with_lease_heartbeat(task, handler)
+            if task.payload.get("required_executor_capabilities"):
+                verifier = self._executor_result_verifier
+                if not callable(verifier) or not isinstance(result, Mapping):
+                    raise PermissionError(
+                        "executor result is untrusted; host receipt verifier and structured receipt are required"
+                    )
+                try:
+                    verified = verifier(task, result)
+                except Exception as exc:
+                    raise PermissionError("host executor receipt verification failed") from exc
+                if verified is not True:
+                    raise PermissionError("executor receipt was not authenticated by the host")
             if canonical_plan is not None:
                 self._record_canonical_plan_acceptance(task, canonical_plan, result)
             if execution_class == "approval_gated":
@@ -4257,6 +4370,35 @@ class ExecutionController:
             raise
         except ApprovalPending as exc:
             self._pause_for_approval(task, exc)
+            return None
+        except NetworkUnavailable as exc:
+            if not exc.safe_to_resume:
+                if not self._finalize_claim(task, "blocked_reconciliation"):
+                    raise LeaseLostError("task lease lost while blocking ambiguous network outcome") from exc
+                detail = "Network connection was lost after a remote operation may have committed; explicit reconciliation is required."
+                self._capture_event("network_outcome_blocked", task, status="unknown", metadata={
+                    "handler": task.handler, "failure_class": "network_outcome_uncertain",
+                })
+                self._record_progress(task.id, "network_outcome_blocked", state="blocked",
+                                      stage="network_reconciliation", message=detail)
+                return None
+            payload = dict(task.payload)
+            payload["_auren_network_resume_checkpoint"] = {
+                "checkpoint": dict(exc.checkpoint), "captured_at": _now(),
+                "handler": task.handler, "task_id": task.id,
+            }
+            encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+            with closing(sqlite3.connect(self.db_path, timeout=10)) as db, db:
+                cursor = db.execute(
+                    "UPDATE tasks SET payload=?,state='waiting_for_network',network_wait_reason=?,updated_at=?,"
+                    "heartbeat_at=NULL,lease_until=NULL,lease_token=NULL "
+                    "WHERE id=? AND state='running' AND lease_token=? AND lease_generation=?",
+                    (encoded, str(exc)[:500], _now(), task.id, task.lease_token, task.lease_generation),
+                )
+            if cursor.rowcount != 1:
+                raise LeaseLostError("network checkpoint could not be committed under the current lease") from exc
+            self._record_progress(task.id, "network_checkpoint_saved", state="waiting_for_network",
+                                  stage="connectivity", message="Safe checkpoint saved; task will resume after connectivity returns.")
             return None
         except TaskDeadlineExceeded as exc:
             complete_engineering_budget("failed")
@@ -4394,6 +4536,7 @@ class ExecutionController:
         self.reconcile_approval_waits()
         self.wake_due_quota_tasks(limit=limit)
         self.wake_waiting_executor_tasks(limit=max(limit, 100))
+        self.wake_waiting_network_tasks(limit=max(limit, 100))
         now = datetime.now(timezone.utc)
         with closing(sqlite3.connect(self.db_path)) as db, db:
             rows = db.execute(
@@ -4541,6 +4684,34 @@ class ExecutionController:
             idle_cycles=idle_cycles, stop_reason=stop_reason, trust_scores=tuple(scores),
             task_state_counts=tuple(sorted(state_counts.items())),
         )
+
+    def verify_executor_fence(self, fence: Mapping[str, Any]) -> bool:
+        """Verify a controller-issued worker fence against the live SQLite lease."""
+        if not isinstance(fence, Mapping):
+            return False
+        task_id = fence.get("task_id")
+        worker_id = fence.get("worker_id")
+        generation = fence.get("lease_generation")
+        token = fence.get("lease_token")
+        if (not isinstance(task_id, str) or not task_id.strip()
+                or not isinstance(worker_id, str) or not worker_id.strip()
+                or type(generation) is not int or generation < 1
+                or not isinstance(token, str) or len(token) < 32):
+            return False
+        with closing(sqlite3.connect(self.db_path, timeout=10)) as db:
+            row = db.execute(
+                "SELECT lease_token,lease_generation,executor_worker_id,lease_until "
+                "FROM tasks WHERE id=? AND state='running'", (task_id,),
+            ).fetchone()
+        if row is None or not row[0] or row[2] != worker_id:
+            return False
+        try:
+            expiry = datetime.fromisoformat(str(row[3]))
+        except (TypeError, ValueError):
+            return False
+        if expiry.tzinfo is None or expiry.astimezone(timezone.utc) <= datetime.now(timezone.utc):
+            return False
+        return int(row[1] or 0) == generation and hmac.compare_digest(str(row[0]), token)
 
     def heartbeat(self, task: DurableTask, *, lease_seconds: int = 300) -> None:
         if not isinstance(task, DurableTask) or not task.lease_token or task.lease_generation < 1:
@@ -4835,13 +5006,14 @@ class ExecutionController:
     def task(self, task_id: str) -> DurableTask | None:
         with closing(sqlite3.connect(self.db_path)) as db, db:
             row = db.execute(
-                "SELECT id,handler,payload,state,attempts,work_unit_id,deadline_at,executor_wait_reason "
+                "SELECT id,handler,payload,state,attempts,work_unit_id,deadline_at,executor_wait_reason,network_wait_reason,executor_worker_id "
                 "FROM tasks WHERE id=?",
                 (task_id,),
             ).fetchone()
         return DurableTask(
             row[0], row[1], json.loads(row[2]), row[3], int(row[4]), row[5],
-            deadline_at=row[6], executor_wait_reason=row[7],
+            deadline_at=row[6], executor_wait_reason=row[7], network_wait_reason=row[8],
+            executor_worker_id=row[9],
         ) if row else None
 
 
@@ -6083,7 +6255,7 @@ class ExecutionController:
                     "SELECT state,COUNT(*) FROM tasks GROUP BY state"
                 ).fetchall()
             }
-        pending = counts.get("pending", 0) + counts.get("waiting_for_executor", 0)
+        pending = counts.get("pending", 0) + counts.get("waiting_for_executor", 0) + counts.get("waiting_for_network", 0)
         return {
             "scope": "execution_controller_database",
             "policy_version": QUEUE_ADMISSION_POLICY_VERSION,
