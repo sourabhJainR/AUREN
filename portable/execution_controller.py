@@ -2895,7 +2895,7 @@ class ExecutionController:
                             "persisted queue-admission policy changed or is corrupt; new task admission is blocked"
                         )
                     pending_count = int(db.execute(
-                        "SELECT COUNT(*) FROM tasks WHERE state IN ('pending','waiting_for_executor')"
+                        "SELECT COUNT(*) FROM tasks WHERE state IN ('pending','waiting_for_executor','waiting_for_network')"
                     ).fetchone()[0])
                     if pending_count >= self.max_pending_tasks:
                         # This check shares the BEGIN IMMEDIATE transaction with task
@@ -2907,7 +2907,7 @@ class ExecutionController:
                         active_for_manager = 0
                         pending_for_manager = 0
                         rows = db.execute(
-                            "SELECT payload,state FROM tasks WHERE state IN ('pending','waiting_for_executor','running')"
+                            "SELECT payload,state FROM tasks WHERE state IN ('pending','waiting_for_executor','waiting_for_network','running')"
                         ).fetchall()
                         for stored_json, stored_state in rows:
                             try:
@@ -4923,13 +4923,13 @@ class ExecutionController:
     def task(self, task_id: str) -> DurableTask | None:
         with closing(sqlite3.connect(self.db_path)) as db, db:
             row = db.execute(
-                "SELECT id,handler,payload,state,attempts,work_unit_id,deadline_at,executor_wait_reason "
+                "SELECT id,handler,payload,state,attempts,work_unit_id,deadline_at,executor_wait_reason,network_wait_reason "
                 "FROM tasks WHERE id=?",
                 (task_id,),
             ).fetchone()
         return DurableTask(
             row[0], row[1], json.loads(row[2]), row[3], int(row[4]), row[5],
-            deadline_at=row[6], executor_wait_reason=row[7],
+            deadline_at=row[6], executor_wait_reason=row[7], network_wait_reason=row[8],
         ) if row else None
 
 
