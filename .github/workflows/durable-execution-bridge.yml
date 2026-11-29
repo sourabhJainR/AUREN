@@ -117,7 +117,7 @@ jobs:
         run: python -m unittest tests.test_executor_readiness tests.test_execution_controller_executor_readiness -v
 
       - name: Run offline and network-loss recovery regressions
-        run: python -m unittest tests.test_network_resilience -v
+        run: python -m pytest tests/test_network_resilience.py -q
 
       - name: Publish design and execution evidence
         if: always()
