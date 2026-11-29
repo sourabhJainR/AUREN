@@ -67,6 +67,11 @@ class FencedExecutorDispatchTests(unittest.TestCase):
         self.assertEqual(result["host_receipt_digest"], "a" * 64)
         self.assertEqual(host.calls[0][1:], ("run governed work", {"revision": "abc"}))
         self.assertTrue(host.calls[0][0].startswith("exec-"))
+        retry = payload()
+        retry["auren_executor_fence"]["lease_generation"] = 5
+        retry["auren_executor_fence"]["lease_token"] = "b" * 32
+        LocalVibeCodingHostExecutor(host)(retry)
+        self.assertEqual(host.calls[1][0], host.calls[0][0])
 
 
 if __name__ == "__main__":
