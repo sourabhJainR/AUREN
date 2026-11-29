@@ -455,6 +455,8 @@ class AcceptanceMatrix:
             raise ValueError("acceptance matrix requires canonical repository and full head SHA")
         if not isinstance(self.rows, tuple) or not self.rows:
             raise ValueError("acceptance matrix rows must be a non-empty immutable tuple")
+        if any(not isinstance(row, AcceptanceRow) for row in self.rows):
+            raise TypeError("acceptance matrix rows must contain AcceptanceRow instances")
         ids = [row.requirement_id for row in self.rows]
         if len(ids) != len(set(ids)):
             raise ValueError("acceptance matrix must contain unique requirement rows")
