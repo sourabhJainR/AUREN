@@ -1476,14 +1476,16 @@ class AurenMCPService:
                     self._execution_last_run_at = datetime.now(timezone.utc).isoformat()
                 self._stop.wait(self.dispatcher_poll_seconds)
 
-        self._worker = threading.Thread(
-            target=dispatch_loop, name="auren-mcp-trigger-dispatcher", daemon=True,
-        )
-        self._execution_worker = threading.Thread(
-            target=execution_recovery_loop, name="auren-execution-recovery-supervisor", daemon=True,
-        )
-        self._worker.start()
-        self._execution_worker.start()
+        if self._worker is None or not self._worker.is_alive():
+            self._worker = threading.Thread(
+                target=dispatch_loop, name="auren-mcp-trigger-dispatcher", daemon=True,
+            )
+            self._worker.start()
+        if self._execution_worker is None or not self._execution_worker.is_alive():
+            self._execution_worker = threading.Thread(
+                target=execution_recovery_loop, name="auren-execution-recovery-supervisor", daemon=True,
+            )
+            self._execution_worker.start()
 
     def close(self) -> None:
         """Gracefully stop dispatch and release service-owned runtime references."""
