@@ -24,6 +24,7 @@ def test_missing_executor_keeps_task_durable_and_resumes_same_identity(tmp_path:
     waiting = controller.task(task.id)
     assert waiting is not None
     assert waiting.state == "waiting_for_executor"
+    assert waiting.executor_wait_reason == "no eligible worker"
     assert waiting.id == task.id
     assert controller.queue_admission_snapshot()["pending_tasks"] == 1
     assert calls == []
@@ -59,4 +60,5 @@ def test_executor_requirements_fail_closed_without_trusted_provider(tmp_path: Pa
     stored = controller.task(task.id)
     assert stored is not None
     assert stored.state == "waiting_for_executor"
+    assert stored.executor_wait_reason == "trusted executor readiness provider is unavailable"
     assert calls == []
