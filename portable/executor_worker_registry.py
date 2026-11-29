@@ -88,7 +88,6 @@ class ExecutorWorkerRegistry:
         self,
         identity_proof: Mapping[str, Any],
         *,
-        observed_at: datetime | None = None,
         ttl_seconds: int | None = None,
     ) -> RegisteredExecutor:
         if not isinstance(identity_proof, Mapping) or not identity_proof:
@@ -112,7 +111,8 @@ class ExecutorWorkerRegistry:
         normalized = frozenset(item.strip() for item in capabilities)
         if not normalized or len(normalized) > 128:
             raise ExecutorIdentityError("verified capability set is empty or too large")
-        now = self._timestamp(observed_at)
+        # Observation time is assigned by the trusted host, never by the worker.
+        now = datetime.now(timezone.utc)
         expires = now + timedelta(seconds=ttl)
         proof_digest = hashlib.sha256(
             json.dumps(dict(identity_proof), sort_keys=True, separators=(",", ":"), default=str).encode()
