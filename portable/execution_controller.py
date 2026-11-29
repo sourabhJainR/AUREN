@@ -189,6 +189,7 @@ class ExecutionController:
         deployment_instance_id: str | None = None,
         execution_plan_ci_provider: Callable[[CanonicalExecutionPlan], Sequence[Mapping[str, Any]]] | None = None,
         tool_schema_resolver: Callable[[str], Mapping[str, Any]] | None = None,
+        executor_readiness_provider: Callable[[DurableTask], Any] | None = None,
     ) -> None:
         if max_pending_tasks is not None and (
             type(max_pending_tasks) is not int or not 1 <= max_pending_tasks <= 100000
@@ -220,6 +221,11 @@ class ExecutionController:
             raise TypeError("tool_schema_resolver must be callable")
         self._execution_plan_ci_provider = execution_plan_ci_provider
         self._tool_schema_resolver = tool_schema_resolver
+        if executor_readiness_provider is not None and not callable(executor_readiness_provider):
+            raise TypeError("executor_readiness_provider must be callable")
+        # Trusted bootstrap supplies a provider backed by executor_readiness's
+        # host-owned identity verifier. Task payloads can only add requirements.
+        self._executor_readiness_provider = executor_readiness_provider
         if agent_assignment_verifier is not None and not callable(agent_assignment_verifier):
             raise TypeError("agent_assignment_verifier must be callable")
         # Host-owned verifier is injected by trusted bootstrap and re-used after restart.
@@ -414,7 +420,7 @@ class ExecutionController:
                 ("work_key", "TEXT"), ("intent_digest", "TEXT"),
                 ("cancel_requested", "INTEGER NOT NULL DEFAULT 0"),
                 ("cancel_reason_digest", "TEXT"), ("deadline_at", "TEXT"),
-                ("deadline_seconds", "REAL"),
+                ("deadline_seconds", "REAL"), ("executor_wait_reason", "TEXT"),
             ):
                 if column not in columns:
                     db.execute(f"ALTER TABLE tasks ADD COLUMN {column} {declaration}")
@@ -2596,6 +2602,10 @@ class ExecutionController:
         execution_class = self._handler_execution_class(handler)
         if not isinstance(payload, Mapping):
             raise TypeError("durable task payload must be a mapping")
+        required_executor_capabilities = payload.get("required_executor_capabilities", ())
+        if (not isinstance(required_executor_capabilities, (list, tuple, set, frozenset))
+                or any(not isinstance(item, str) or not item.strip() for item in required_executor_capabilities)):
+            raise ValueError("required_executor_capabilities must contain non-empty strings")
         if execution_class == "context_provider":
             raise ValueError("context providers are internal-only and cannot be submitted as tasks")
         if execution_class not in {"read_only", "ci_gated", "consequential", "approval_gated"}:
@@ -2607,6 +2617,10 @@ class ExecutionController:
                 raise ValueError("approval-gated handler has no trusted gateway/ledger policy")
         self._load_handler(handler)
         payload_copy = dict(payload)
+        if required_executor_capabilities:
+            payload_copy["required_executor_capabilities"] = sorted(set(
+                item.strip() for item in required_executor_capabilities
+            ))
         if any(name in payload_copy for name in (
             "_auren_execution_plan", "_auren_execution_plan_digest", "_auren_feasibility_review",
         )):
@@ -3041,6 +3055,58 @@ class ExecutionController:
             row = db.execute("SELECT cancel_requested FROM tasks WHERE id=?", (task_id,)).fetchone()
         return bool(row and row[0])
 
+    def _executor_readiness(self, task: DurableTask) -> tuple[bool, str]:
+        required = task.payload.get("required_executor_capabilities", ())
+        if not required:
+            return True, ""
+        provider = self._executor_readiness_provider
+        if not callable(provider):
+            return False, "trusted executor readiness provider is unavailable"
+        try:
+            result = provider(task)
+            state = result.get("state") if isinstance(result, Mapping) else getattr(result, "state", None)
+            eligible = result.get("eligible_worker_ids", ()) if isinstance(result, Mapping) else getattr(result, "eligible_worker_ids", ())
+            reason = result.get("reason", "") if isinstance(result, Mapping) else getattr(result, "reason", "")
+            if state == "READY" and isinstance(eligible, (list, tuple)) and eligible:
+                return True, ""
+            return False, str(reason or "no authenticated executor satisfies required capabilities")[:500]
+        except Exception as exc:
+            return False, f"executor readiness unavailable: {type(exc).__name__}"
+
+    def wake_waiting_executor_tasks(self, *, limit: int = 100) -> list[str]:
+        """Requeue waiting tasks in place after trusted readiness is restored."""
+        if type(limit) is not int or not 1 <= limit <= 10000:
+            raise ValueError("limit must be between 1 and 10000")
+        with closing(sqlite3.connect(self.db_path)) as db, db:
+            rows = db.execute(
+                "SELECT id,handler,payload,attempts,work_unit_id,deadline_at FROM tasks "
+                "WHERE state='waiting_for_executor' ORDER BY updated_at LIMIT ?", (limit,),
+            ).fetchall()
+        resumed = []
+        for row in rows:
+            task = DurableTask(row[0], row[1], json.loads(row[2]), "waiting_for_executor",
+                               int(row[3]), row[4], deadline_at=row[5])
+            ready, reason = self._executor_readiness(task)
+            if not ready:
+                with closing(sqlite3.connect(self.db_path)) as db, db:
+                    db.execute(
+                        "UPDATE tasks SET executor_wait_reason=?,updated_at=? "
+                        "WHERE id=? AND state='waiting_for_executor'",
+                        (reason, _now(), task.id),
+                    )
+                continue
+            with closing(sqlite3.connect(self.db_path, timeout=10)) as db, db:
+                cursor = db.execute(
+                    "UPDATE tasks SET state='pending',executor_wait_reason=NULL,updated_at=? "
+                    "WHERE id=? AND state='waiting_for_executor'",
+                    (_now(), task.id),
+                )
+                if cursor.rowcount == 1:
+                    self._record_progress(task.id, "executor_ready", state="queued", stage="readiness",
+                                          message="A trusted executor became eligible; task identity was preserved.")
+                    resumed.append(task.id)
+        return resumed
+
     def _claim(self, task_id: str) -> DurableTask | None:
         # Claim under a write lock so two controllers cannot both observe
         # "pending" and execute the same side-effecting handler. Each claim
@@ -3053,7 +3119,20 @@ class ExecutionController:
                 "FROM tasks WHERE id=?",
                 (task_id,),
             ).fetchone()
-            if not row or row[3] in {"completed", "failed", "cancelled"}:
+            if not row or row[3] in {"completed", "failed", "cancelled", "waiting_for_executor"}:
+                return None
+            candidate = DurableTask(row[0], row[1], json.loads(row[2]), row[3], int(row[4]), row[5],
+                                    lease_generation=int(row[7] or 0), deadline_at=row[8])
+            ready, wait_reason = self._executor_readiness(candidate)
+            if not ready:
+                db.execute(
+                    "UPDATE tasks SET state='waiting_for_executor',executor_wait_reason=?,updated_at=?,"
+                    "heartbeat_at=NULL,lease_until=NULL,lease_token=NULL WHERE id=? AND state IN ('pending','running')",
+                    (wait_reason, _now(), task_id),
+                )
+                db.commit()
+                self._record_progress(task_id, "executor_unavailable", state="waiting_for_executor",
+                                      stage="readiness", message=wait_reason)
                 return None
             if row[3] == "pending" and self._deployment_admission_coordinator is not None:
                 pending_admission_lease = self._acquire_deployment_pending_slot(task_id)
@@ -4313,6 +4392,7 @@ class ExecutionController:
         # bounded supervisor cycle so rejected/expired approvals do not wait for restart.
         self.reconcile_approval_waits()
         self.wake_due_quota_tasks(limit=limit)
+        self.wake_waiting_executor_tasks(limit=max(limit, 100))
         now = datetime.now(timezone.utc)
         with closing(sqlite3.connect(self.db_path)) as db, db:
             rows = db.execute(
