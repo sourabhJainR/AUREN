@@ -1,0 +1,73 @@
+name: AUREN Control Center Browser QA
+
+on:
+  pull_request:
+    paths:
+      - "site/control-center.html"
+      - "dashboard/assets/control-center-live.js"
+      - "experiments/browser_qa/**"
+      - ".github/workflows/browser-qa.yml"
+  push:
+    branches: [main]
+    paths:
+      - "site/control-center.html"
+      - "dashboard/assets/control-center-live.js"
+      - "experiments/browser_qa/**"
+      - ".github/workflows/browser-qa.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  browser-qa:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install pinned Playwright
+        run: cd experiments/browser_qa && npm install --no-package-lock
+      - name: Install Chromium
+        run: cd experiments/browser_qa && npx playwright install --with-deps chromium
+      - name: Run browser acceptance
+        env:
+          CI: "true"
+        run: cd experiments/browser_qa && npm test
+      - name: Produce commit-bound evidence
+        if: always()
+        env:
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          python - <<'PY'
+          import json, os, pathlib, subprocess
+          checkout_sha=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()
+          report=pathlib.Path('experiments/browser_qa/browser-qa-report.json')
+          manifest={
+            'tested_sha': checkout_sha,
+            'pr_head_sha': os.environ.get('PR_HEAD_SHA'),
+            'workflow_run_id': os.environ.get('RUN_ID'),
+            'workflow_attempt': os.environ.get('RUN_ATTEMPT'),
+            'report_present': report.exists(),
+            'report': json.loads(report.read_text()) if report.exists() else None,
+            'state': 'completed-report' if report.exists() else 'report-missing'
+          }
+          pathlib.Path('experiments/browser_qa/browser-qa-evidence.json').write_text(json.dumps(manifest,indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: auren-browser-qa-${{ github.sha }}
+          path: |
+            experiments/browser_qa/browser-qa-report.json
+            experiments/browser_qa/browser-qa-evidence.json
+            experiments/browser_qa/browser-qa-artifacts/
+          if-no-files-found: warn
+          retention-days: 7
