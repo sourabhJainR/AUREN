@@ -105,6 +105,19 @@ class ContextPageCacheTests(unittest.TestCase):
             first.invalidate_scoped(scope)
             self.assertEqual([], second.search_scoped(scope, "repository", "durable"))
 
+    def test_persistent_put_restores_page_after_cross_process_invalidation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = Path(directory) / "cache.sqlite3"
+            scope = ContextCacheScope("tenant-a", "private", "ctx1", "model1", "tool1", "policy1", "repo1", "rubric1")
+            writer = ContextPageCache(persistence_path=store)
+            page = writer.put_scoped(scope, "repository", "durable page")
+            invalidator = ContextPageCache(persistence_path=store)
+            self.assertEqual(1, invalidator.invalidate_scoped(scope))
+            restored = writer.put_scoped(scope, "repository", "durable page")
+            self.assertEqual(page.page_id, restored.page_id)
+            fresh = ContextPageCache(persistence_path=store)
+            self.assertEqual([restored.page_id], [p.page_id for p in fresh.search_scoped(scope, "repository", "durable")])
+
     def test_persistent_cache_isolation_and_unscoped_pages_are_not_persisted(self):
         with tempfile.TemporaryDirectory() as directory:
             store = Path(directory) / "cache.sqlite3"
