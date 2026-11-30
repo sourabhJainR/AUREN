@@ -184,7 +184,19 @@ class ContextPageCache:
             if page.scope_digest == scope_digest and page.kind == kind and key not in keys:
                 del self._pages[key]
 
-    def _touch_scoped(self, cache_keys: Iterable[str]) -> None:
+    def _touch_scoped(self, cache_keys: Iterable[str]) -> int:
+        keys = tuple(dict.fromkeys(cache_keys))
+        if not keys or self._persistence_path is None:
+            return 0
+        now = time.time()
+        with closing(self._connect()) as db:
+            cursor = db.executemany(
+                "UPDATE scoped_pages SET last_accessed=? WHERE cache_key=?",
+                [(now, key) for key in keys],
+            )
+            db.commit()
+        return cursor.rowcount
+
         keys = tuple(dict.fromkeys(cache_keys))
         if not keys or self._persistence_path is None:
             return
@@ -271,7 +283,11 @@ class ContextPageCache:
             ):
                 raise RuntimeError("scoped cache key collision; refusing reuse")
             self.hits += 1
-            self._touch_scoped((key,))
+            if self._persistence_path is not None and self._touch_scoped((key,)) == 0:
+                # Another process may have invalidated this page while it remained
+                # in our memory cache. Reinsert it so a successful put is durable.
+                remaining = self._persist_scoped_page(key, existing)
+                self._prune_memory(remaining)
             return existing
         self.misses += 1
         page = ContextPage(
