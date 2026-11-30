@@ -30,6 +30,43 @@ class MessagingTests(unittest.TestCase):
         self.ledger.close()
         self.tmp.cleanup()
 
+    def test_shared_database_keeps_message_reads_and_writes_organization_scoped(self):
+        alpha = self.ledger.enqueue(
+            "lead", "dev", "QUERY", {"q": "alpha"},
+            idempotency_key="shared-key", thread_id="alpha-thread",
+        )
+        beta_members = {
+            "lead": AgentIdentity("lead", "beta", "lead"),
+            "dev": AgentIdentity("dev", "beta", "developer"),
+        }
+        beta_deliveries = []
+        beta = OrganizationMessaging(
+            self.path, "beta", beta_members,
+            lambda sender, recipient, envelope: (
+                sender.organization_id == recipient.organization_id == "beta"
+                and envelope["organization_id"] == "beta"
+            ),
+            lambda recipient, envelope: beta_deliveries.append(envelope["message_id"]),
+        )
+        try:
+            self.assertEqual([], beta.pending())
+            self.assertEqual([], beta.uncertain())
+            self.assertEqual([], beta.thread("alpha-thread"))
+            with self.assertRaises(MessageDenied):
+                beta.dispatch(alpha.message_id)
+            with self.assertRaises(MessageDenied):
+                beta.reconcile(alpha.message_id)
+            with self.assertRaises(MessageDenied):
+                beta.cancel(alpha.message_id, "lead")
+            with self.assertRaises(MessageConflict):
+                beta.enqueue(
+                    "lead", "dev", "QUERY", {"q": "alpha"},
+                    idempotency_key="shared-key", thread_id="beta-thread",
+                )
+            self.assertEqual([], beta_deliveries)
+        finally:
+            beta.close()
+
     def test_message_delivers_and_thread_replies_correlate(self):
         receipt=self.ledger.enqueue("lead","dev","TASK_REQUEST",{"task":"implement"},
             idempotency_key="one",thread_id="task-1",correlation_id="task-1")

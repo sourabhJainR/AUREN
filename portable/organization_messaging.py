@@ -138,10 +138,12 @@ class OrganizationMessaging:
             raise MessageDenied("organization Guard denied message admission")
         self.db.execute("BEGIN IMMEDIATE")
         try:
-            count = self.db.execute("SELECT COUNT(*) FROM messages").fetchone()[0]
+            count = self.db.execute("SELECT COUNT(*) FROM messages WHERE organization_id=?", (self.organization_id,)).fetchone()[0]
             existing = self.db.execute("SELECT * FROM messages WHERE idempotency_key=?",
                 (idempotency_key,)).fetchone()
             if existing:
+                if existing["organization_id"] != self.organization_id:
+                    raise MessageConflict("idempotency key belongs to another organization")
                 if existing["body_digest"] != envelope["body_digest"] or existing["sender_id"] != sender_id or existing["recipient_id"] != recipient_id or existing["kind"] != kind:
                     raise MessageConflict("idempotency key conflicts with existing message")
                 row = existing
@@ -174,6 +176,8 @@ class OrganizationMessaging:
             (message_id,)).fetchone()
         if row is None:
             raise KeyError(message_id)
+        if row["organization_id"] != self.organization_id:
+            raise MessageDenied("message belongs to another organization")
         if row["state"] in ("delivered", "dead_letter", "cancelled", "expired", "denied"):
             return self._receipt(row)
         if row["state"] in ("in_flight", "uncertain"):
@@ -251,8 +255,8 @@ class OrganizationMessaging:
         if type(limit) is not int or not 1 <= limit <= 1000:
             raise ValueError("limit must be between 1 and 1000")
         return [row[0] for row in self.db.execute(
-            "SELECT message_id FROM messages WHERE state IN ('in_flight','uncertain') "
-            "ORDER BY created_at LIMIT ?", (limit,)).fetchall()]
+            "SELECT message_id FROM messages WHERE organization_id=? AND state IN ('in_flight','uncertain') "
+            "ORDER BY created_at LIMIT ?", (self.organization_id, limit)).fetchall()]
 
     def reconcile(self, message_id: str) -> MessageReceipt:
         """Resolve an uncertain delivery using a trusted receiver-side lookup.
@@ -264,6 +268,8 @@ class OrganizationMessaging:
             (message_id,)).fetchone()
         if row is None:
             raise KeyError(message_id)
+        if row["organization_id"] != self.organization_id:
+            raise MessageDenied("message belongs to another organization")
         if row["state"] not in ("in_flight", "uncertain"):
             return self._receipt(row)
         if row["state"] == "in_flight":
@@ -369,6 +375,8 @@ class OrganizationMessaging:
             (message_id,)).fetchone()
         if not row:
             raise KeyError(message_id)
+        if row["organization_id"] != self.organization_id:
+            raise MessageDenied("message belongs to another organization")
         if requester_id not in (row["sender_id"], row["recipient_id"]):
             raise MessageDenied("only sender or recipient may cancel")
         if row["state"] not in ("queued", "retryable"):
@@ -379,8 +387,10 @@ class OrganizationMessaging:
             (message_id,)).fetchone())
 
     def thread(self, thread_id: str) -> list[dict[str, Any]]:
-        rows=self.db.execute("SELECT * FROM messages WHERE thread_id=? ORDER BY created_at",
-            (thread_id,)).fetchall()
+        rows=self.db.execute(
+            "SELECT * FROM messages WHERE organization_id=? AND thread_id=? ORDER BY created_at",
+            (self.organization_id, thread_id),
+        ).fetchall()
         return [{k:r[k] for k in ("message_id","sender_id","recipient_id","kind",
             "thread_id","correlation_id","body","state","attempts","created_at",
             "expires_at","last_error","body_digest")} for r in rows]
@@ -389,5 +399,5 @@ class OrganizationMessaging:
         if type(limit) is not int or not 1 <= limit <= 1000:
             raise ValueError("limit must be between 1 and 1000")
         return [r[0] for r in self.db.execute(
-            "SELECT message_id FROM messages WHERE state IN ('queued','retryable') "
-            "ORDER BY created_at LIMIT ?",(limit,)).fetchall()]
+            "SELECT message_id FROM messages WHERE organization_id=? AND state IN ('queued','retryable') "
+            "ORDER BY created_at LIMIT ?", (self.organization_id, limit)).fetchall()]
