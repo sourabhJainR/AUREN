@@ -1,0 +1,10 @@
+{
+  "name": "auren-control-center-browser-qa",
+  "private": true,
+  "scripts": {
+    "test": "playwright test --config playwright.config.js"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.56.1"
+  }
+}
