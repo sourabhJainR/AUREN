@@ -1,4 +1,5 @@
 """End-to-end tests for canonical plan admission and write-boundary enforcement."""
+import hashlib
 import os
 import subprocess
 import tempfile
@@ -23,6 +24,36 @@ def _plan_write_handler(payload):
         "acceptance_evidence": {criterion: ["workspace-write"] for criterion in criteria},
     }
 
+
+
+
+def structured_plan_write_handler(payload):
+    write_workspace_text(payload["root"], payload["path"], "matrix-scoped write")
+    try:
+        write_workspace_text(payload["root"], "secrets/result.txt", "must be denied")
+    except PermissionError:
+        pass
+    else:
+        raise AssertionError("out-of-scope write was not rejected")
+    criterion = payload["_auren_execution_plan"]["acceptance"][0]
+    return {
+        "success": True,
+        "acceptance_evidence": {
+            criterion: {
+                "implementation": "portable/guarded_filesystem.py",
+                "positive_test": "tests/test_canonical_execution_plan.py::matrix_positive",
+                "negative_test": "tests/test_canonical_execution_plan.py::matrix_negative",
+                "integration_test": "tests/integration/fileoperations_execution_plan.py",
+                "evidence_uri": "urn:auren:test:acceptance-matrix",
+                "residual_risk": "Synthetic signer used only by this regression.",
+            },
+        },
+    }
+
+
+def legacy_matrix_handler(payload):
+    criterion = payload["_auren_execution_plan"]["acceptance"][0]
+    return {"success": True, "acceptance_evidence": {criterion: ["legacy-reference"]}}
 
 class CanonicalExecutionPlanTests(unittest.TestCase):
     def setUp(self):
@@ -65,6 +96,7 @@ class CanonicalExecutionPlanTests(unittest.TestCase):
 
     def test_plan_digest_is_stable_and_runtime_identity_is_exact(self):
         plan = CanonicalExecutionPlan.from_mapping(self.plan())
+        self.assertNotIn("acceptance_matrix_required", plan.payload())
         self.assertEqual(plan.digest, CanonicalExecutionPlan.from_mapping(plan.payload()).digest)
         plan.validate_runtime(repository="acme/fileoperations", branch="main", head_sha=self.head)
         with self.assertRaises(PermissionError):
@@ -133,6 +165,91 @@ class CanonicalExecutionPlanTests(unittest.TestCase):
         self.assertIsNotNone(acceptance)
         self.assertEqual(acceptance["evidence_type"], "execution_acceptance")
         self.assertEqual(acceptance["status"], "unknown")  # no trusted signer configured
+
+
+    def test_controller_records_signed_acceptance_matrix(self):
+        controller = ExecutionController(
+            self.root,
+            evidence_signer=lambda value: {
+                "signer_id": "synthetic-test-signer",
+                "signature": hashlib.sha256(value).hexdigest(),
+            },
+        )
+        controller.register_handler(
+            "structured_plan_write", structured_plan_write_handler, execution_class="read_only"
+        )
+        plan = self.plan()
+        plan["acceptance_matrix_required"] = True
+        canonical = CanonicalExecutionPlan.from_mapping(plan)
+        self.assertEqual(
+            canonical.digest,
+            CanonicalExecutionPlan.from_mapping(canonical.payload()).digest,
+        )
+        task = controller.submit(
+            "structured_plan_write",
+            {"root": str(self.root), "path": "output/matrix.txt"},
+            execution_plan=plan,
+        )
+        controller.run_once(task.id)
+        completed = controller.task(task.id)
+        self.assertIsNotNone(completed)
+        self.assertEqual(completed.state, "completed")
+        matrix = controller.evidence_ledger.resolve(
+            f"acceptance-matrix:{task.id}:{completed.attempts}",
+            repository="acme/fileoperations", head_sha=self.head,
+        )
+        self.assertIsNotNone(matrix)
+        self.assertEqual(matrix["evidence_type"], "acceptance_matrix")
+        self.assertEqual(matrix["status"], "passed")
+        self.assertFalse((self.root / "secrets/result.txt").exists())
+
+    def test_controller_records_unknown_matrix_without_signer(self):
+        controller = ExecutionController(self.root)
+        controller.register_handler(
+            "structured_plan_write", structured_plan_write_handler, execution_class="read_only"
+        )
+        plan = self.plan()
+        plan["acceptance_matrix_required"] = True
+        task = controller.submit(
+            "structured_plan_write",
+            {"root": str(self.root), "path": "output/matrix-unknown.txt"},
+            work_key="acceptance-matrix-unsigned",
+            execution_plan=plan,
+        )
+        controller.run_once(task.id)
+        completed = controller.task(task.id)
+        self.assertIsNotNone(completed)
+        self.assertEqual(completed.state, "completed")
+        matrix = controller.evidence_ledger.resolve(
+            f"acceptance-matrix:{task.id}:{completed.attempts}",
+            repository="acme/fileoperations", head_sha=self.head,
+        )
+        self.assertIsNotNone(matrix)
+        self.assertEqual(matrix["status"], "unknown")
+        self.assertEqual(matrix["evidence_type"], "acceptance_matrix")
+
+    def test_required_acceptance_matrix_rejects_legacy_references(self):
+        controller = ExecutionController(self.root)
+        controller.register_handler(
+            "legacy_matrix", legacy_matrix_handler, execution_class="read_only"
+        )
+        plan = self.plan()
+        plan["acceptance_matrix_required"] = True
+        task = controller.submit(
+            "legacy_matrix", {"root": str(self.root)}, execution_plan=plan,
+        )
+        try:
+            controller.run_once(task.id)
+        except RuntimeError:
+            pass
+        failed = controller.task(task.id)
+        self.assertIsNotNone(failed)
+        self.assertEqual(failed.state, "failed")
+        matrix = controller.evidence_ledger.resolve(
+            f"acceptance-matrix:{task.id}:{failed.attempts}",
+            repository="acme/fileoperations", head_sha=self.head,
+        )
+        self.assertIsNone(matrix)
 
     def test_controller_blocks_out_of_scope_write_before_file_creation(self):
         controller = ExecutionController(self.root)
