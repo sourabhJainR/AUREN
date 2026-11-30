@@ -197,6 +197,19 @@ def _paths(arguments: Mapping[str, Any]) -> tuple[str, ...]:
 
 
 def _authorize_paths(target: Any, paths: Sequence[str]) -> tuple[str, ...]:
+    try:
+        authorized = tuple(target.authorize_path(path) for path in paths)
+    except (PermissionError, ValueError) as exc:
+        raise GitHubWriteBoundaryError(
+            "GitHub file mutation contains an invalid or outside declared scope path"
+        ) from exc
+    if len(set(authorized)) != len(authorized):
+        raise GitHubWriteBoundaryError(
+            "GitHub file mutation contains paths that collide after normalization"
+        )
+    return authorized
+
+
     authorized = tuple(target.authorize_path(path) for path in paths)
     if len(set(authorized)) != len(authorized):
         raise GitHubWriteBoundaryError(
