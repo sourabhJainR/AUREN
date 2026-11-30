@@ -76,16 +76,21 @@ class CanonicalExecutionPlan:
     reuse_justification: str = ""
     required_checks: tuple[str, ...] = ()
     tool_contracts: tuple[tuple[str, str, str], ...] = ()
+    acceptance_matrix_required: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.target, RepositoryTarget):
             raise TypeError("target must be a RepositoryTarget")
+        if type(self.acceptance_matrix_required) is not bool:
+            raise ValueError("acceptance_matrix_required must be boolean")
         for name in ("requirements", "acceptance", "required_capabilities"):
             values = getattr(self, name)
             if not isinstance(values, tuple) or not values:
                 raise ValueError(f"{name} must be a non-empty immutable tuple")
             if any(not isinstance(item, str) or not item.strip() for item in values):
                 raise ValueError(f"{name} must contain non-empty strings")
+        if self.acceptance_matrix_required and len(set(self.acceptance)) != len(self.acceptance):
+            raise ValueError("acceptance criteria must be unique when an acceptance matrix is required")
         _required_text(self.stopping_condition, "stopping_condition")
         for name in ("assumptions", "constraints", "non_goals"):
             values = getattr(self, name)
@@ -191,6 +196,7 @@ class CanonicalExecutionPlan:
             reuse_justification=value.get("reuse_justification", ""),
             required_checks=_string_tuple(value.get("required_checks", ()), "required_checks"),
             tool_contracts=contracts,
+            acceptance_matrix_required=value.get("acceptance_matrix_required", False),
         )
 
     def payload(self) -> dict[str, Any]:
@@ -208,6 +214,7 @@ class CanonicalExecutionPlan:
             },
             "requirements": list(self.requirements),
             "acceptance": list(self.acceptance),
+            **({"acceptance_matrix_required": True} if self.acceptance_matrix_required else {}),
             "required_capabilities": list(self.required_capabilities),
             "capabilities": [
                 {"name": name, "available": available, "evidence": evidence}
