@@ -210,14 +210,6 @@ def _authorize_paths(target: Any, paths: Sequence[str]) -> tuple[str, ...]:
     return authorized
 
 
-    authorized = tuple(target.authorize_path(path) for path in paths)
-    if len(set(authorized)) != len(authorized):
-        raise GitHubWriteBoundaryError(
-            "GitHub file mutation contains paths that collide after normalization"
-        )
-    return authorized
-
-
 def _plan_target(plan: Any) -> Any:
     target = getattr(plan, "target", None)
     if target is None or not callable(getattr(target, "authorize_path", None)):
