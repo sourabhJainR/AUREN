@@ -19,10 +19,34 @@ from portable.guarded_filesystem import write_workspace_text
 
 def _write_file(payload):
     write_workspace_text(payload["root"], payload["path"], "written under canonical execution plan")
-    criteria = payload["_auren_execution_plan"]["acceptance"]
+    protected_file = Path(payload["root"]) / "apps/filekit/index.html"
+    before = _sha256(protected_file)
+    try:
+        write_workspace_text(payload["root"], "apps/filekit/index.html", "must be denied")
+    except PermissionError:
+        pass
+    else:
+        raise AssertionError("out-of-scope write was not rejected by the active plan")
+    if _sha256(protected_file) != before:
+        raise AssertionError("out-of-scope write changed the protected FileOperations file")
+    criterion = payload["_auren_execution_plan"]["acceptance"][0]
+    run_id = os.environ.get("GITHUB_RUN_ID", "").strip()
+    evidence_uri = (
+        f"https://github.com/sourabhJainR/AUREN/actions/runs/{run_id}"
+        if run_id else f"urn:auren:fileoperations-plan-regression:{payload['_auren_execution_plan']['target']['base_sha']}"
+    )
     return {
-        "success": True, "detail": "scoped file write completed", "evidence": ["guarded-filesystem"],
-        "acceptance_evidence": {criterion: ["guarded-filesystem"] for criterion in criteria},
+        "success": True, "detail": "scoped write and denial regression completed", "evidence": ["guarded-filesystem"],
+        "acceptance_evidence": {
+            criterion: {
+                "implementation": "portable/guarded_filesystem.py",
+                "positive_test": "tests/integration/fileoperations_execution_plan.py::allowed_write",
+                "negative_test": "tests/integration/fileoperations_execution_plan.py::out_of_scope_write",
+                "integration_test": "workflow:fileoperations-canonical-execution",
+                "evidence_uri": evidence_uri,
+                "residual_risk": "No independent evaluator custody; OS sandboxing remains unverified.",
+            }
+        },
     }
 
 
@@ -55,9 +79,9 @@ def main() -> None:
         },
         "requirements": ["FILEKIT-PLAN-001"],
         "acceptance": [
-            "AUREN can write within the declared FileOperations workspace scope.",
-            "AUREN blocks writes outside the declared scope before file mutation.",
+            "AUREN can write within the declared FileOperations workspace scope and block out-of-scope writes before mutation.",
         ],
+        "acceptance_matrix_required": True,
         "required_capabilities": ["workspace_filesystem"],
         "capabilities": [{
             "name": "workspace_filesystem",
@@ -80,8 +104,15 @@ def main() -> None:
             execution_plan=plan,
         )
         controller.run_once(allowed.id)
-        if controller.task(allowed.id).state != "completed" or not marker.is_file():
+        completed = controller.task(allowed.id)
+        if completed is None or completed.state != "completed" or not marker.is_file():
             raise AssertionError("in-scope FileOperations write did not complete")
+        matrix = controller.evidence_ledger.resolve(
+            f"acceptance-matrix:{allowed.id}:{completed.attempts}",
+            repository=repository, head_sha=head,
+        )
+        if matrix is None or matrix["evidence_type"] != "acceptance_matrix" or matrix["status"] not in {"unknown", "passed"}:
+            raise AssertionError("required acceptance matrix was not durably recorded")
 
         protected_file = FILEOPERATIONS_ROOT / "apps/filekit/index.html"
         before = _sha256(protected_file)

@@ -26,7 +26,10 @@ from uuid import uuid4
 from .autonomous_company import AutonomousCompany, TrustScore
 from .canonical_evidence_ledger import CanonicalEvidenceLedger
 from .canonical_execution_plan import CanonicalExecutionPlan, execution_plan_scope
-from .repository_execution_preflight import exact_head_ci_gate, validate_tool_arguments
+from .repository_execution_preflight import (
+    AcceptanceMatrix, AcceptanceRow, AcceptanceStatus,
+    exact_head_ci_gate, validate_tool_arguments,
+)
 from .decision_gate import require_valid_decision_record
 from .engineering_recovery import verify_ci_gate
 from .engineering_evidence_capture import EvidenceCapture
@@ -966,7 +969,7 @@ class ExecutionController:
     def _record_canonical_plan_acceptance(
         self, task: DurableTask, plan: CanonicalExecutionPlan, result: Any,
     ) -> None:
-        """Persist criterion-level evidence; unsigned local records remain unknown."""
+        """Persist criterion evidence and optional structured acceptance matrix."""
         if not isinstance(result, Mapping):
             raise RuntimeError("canonical execution plan requires structured acceptance evidence")
         acceptance_evidence = result.get("acceptance_evidence")
@@ -976,18 +979,51 @@ class ExecutionController:
         if type(success) is not bool:
             raise RuntimeError("handler success must be boolean before acceptance evidence can be recorded")
         self._validate_canonical_execution_plan(plan)
+        matrix_required = plan.acceptance_matrix_required
+        if matrix_required and set(acceptance_evidence) != set(plan.acceptance):
+            raise RuntimeError("required acceptance matrix must cover every criterion exactly once")
+        matrix_rows: list[AcceptanceRow] = []
+        required_row_fields = {
+            "implementation", "positive_test", "negative_test", "integration_test",
+            "evidence_uri", "residual_risk",
+        }
         for index, criterion in enumerate(plan.acceptance):
-            references = acceptance_evidence.get(criterion)
-            if isinstance(references, str):
-                references = [references]
-            if (
-                not isinstance(references, (list, tuple))
-                or not references
-                or any(not isinstance(item, str) or not item.strip() for item in references)
-            ):
-                raise RuntimeError(
-                    f"acceptance criterion {index + 1} has no verifiable evidence references"
-                )
+            criterion_value = acceptance_evidence.get(criterion)
+            structured_row: dict[str, str] | None = None
+            if matrix_required:
+                if not isinstance(criterion_value, Mapping) or set(criterion_value) != required_row_fields:
+                    raise RuntimeError(
+                        f"acceptance criterion {index + 1} requires a complete structured evidence row"
+                    )
+                structured_row = dict(criterion_value)
+                if any(type(value) is not str for value in structured_row.values()):
+                    raise RuntimeError("acceptance matrix row fields must be immutable strings")
+                for field in (
+                    "implementation", "positive_test", "negative_test",
+                    "integration_test", "evidence_uri",
+                ):
+                    if not structured_row[field].strip():
+                        raise RuntimeError(f"acceptance matrix row requires {field}")
+                if not structured_row["evidence_uri"].startswith(("https://", "file:", "urn:")):
+                    raise RuntimeError("acceptance matrix evidence_uri must use https, file, or urn")
+                references = [
+                    structured_row[field] for field in (
+                        "implementation", "positive_test", "negative_test",
+                        "integration_test", "evidence_uri",
+                    )
+                ]
+            else:
+                references = criterion_value
+                if isinstance(references, str):
+                    references = [references]
+                if (
+                    not isinstance(references, (list, tuple))
+                    or not references
+                    or any(not isinstance(item, str) or not item.strip() for item in references)
+                ):
+                    raise RuntimeError(
+                        f"acceptance criterion {index + 1} has no verifiable evidence references"
+                    )
             evidence_payload = {
                 "task_id": task.id,
                 "handler": task.handler,
@@ -996,6 +1032,8 @@ class ExecutionController:
                 "evidence_references": list(references),
                 "result_success": success,
             }
+            if matrix_required:
+                evidence_payload["acceptance_matrix_row"] = structured_row
             payload_digest = hashlib.sha256(json.dumps(
                 evidence_payload, sort_keys=True, separators=(",", ":"),
                 ensure_ascii=False, allow_nan=False,
@@ -1019,15 +1057,85 @@ class ExecutionController:
                 event_id=event_id,
             )
             signed = bool(event.get("signer_id") and event.get("signature"))
+            criterion_evidence_id = (
+                f"acceptance:{task.id}:{task.attempts}:{index}"
+                if matrix_required else f"acceptance:{task.id}:{index}"
+            )
             self.evidence_ledger.record(
-                evidence_id=f"acceptance:{task.id}:{index}",
+                evidence_id=criterion_evidence_id,
                 repository=plan.target.repository,
                 head_sha=plan.target.base_sha,
                 evidence_type="execution_acceptance",
-                status=("passed" if success else "failed") if signed else "unknown",
+                status=("passed" if success and signed else "failed" if not success and signed else "unknown"),
                 source_uri=f"urn:auren:engineering-event:{event_id}",
                 payload_digest=payload_digest,
                 signer_id=event.get("signer_id") if signed else "unattested-local-controller",
+            )
+            if matrix_required:
+                row_status = (
+                    AcceptanceStatus.PASSED if success and signed
+                    else AcceptanceStatus.WORKING if success
+                    else AcceptanceStatus.FAILED
+                )
+                matrix_rows.append(AcceptanceRow(
+                    requirement_id=f"ACC-{index + 1}",
+                    description=criterion,
+                    implementation=structured_row["implementation"],
+                    positive_test=structured_row["positive_test"],
+                    negative_test=structured_row["negative_test"],
+                    integration_test=structured_row["integration_test"],
+                    status=row_status,
+                    evidence_uri=structured_row["evidence_uri"],
+                    evidence_sha=plan.target.base_sha if row_status == AcceptanceStatus.PASSED else "",
+                    residual_risk=structured_row["residual_risk"],
+                ))
+
+        if matrix_required:
+            matrix = AcceptanceMatrix(
+                repository=plan.target.repository,
+                head_sha=plan.target.base_sha,
+                rows=tuple(matrix_rows),
+            )
+            matrix_uri = f"urn:auren:acceptance-matrix:{matrix.digest}"
+            matrix_event = None
+            if matrix.status in {"passed", "failed"}:
+                matrix_event = self.evidence_capture.record(
+                    "regression_passed" if matrix.status == "passed" else "regression_failed",
+                    work_unit_id=task.work_unit_id,
+                    task_id=task.id,
+                    iteration=task.attempts,
+                    status=matrix.status,
+                    repository=plan.target.repository,
+                    head_sha=plan.target.base_sha,
+                    artifact_digest=matrix.digest,
+                    evidence_uri=matrix_uri,
+                    metadata={
+                        "handler": task.handler,
+                        "plan_digest": plan.digest,
+                        "result_category": "acceptance_matrix",
+                    },
+                    event_id=f"acceptance-matrix:{task.id}:{task.attempts}",
+                )
+            matrix_signed = bool(
+                matrix_event and matrix_event.get("signer_id") and matrix_event.get("signature")
+            )
+            ledger_status = (
+                "passed" if matrix.status == "passed" and matrix_signed
+                else "failed" if matrix.status == "failed"
+                else "unknown"
+            )
+            self.evidence_ledger.record(
+                evidence_id=f"acceptance-matrix:{task.id}:{task.attempts}",
+                repository=plan.target.repository,
+                head_sha=plan.target.base_sha,
+                evidence_type="acceptance_matrix",
+                status=ledger_status,
+                source_uri=matrix_uri,
+                payload_digest=matrix.digest,
+                signer_id=(
+                    matrix_event.get("signer_id") if matrix_signed
+                    else "unattested-local-controller"
+                ),
             )
 
     def _canonical_execution_plan_for_task(self, task: DurableTask) -> CanonicalExecutionPlan | None:
@@ -3100,6 +3208,13 @@ class ExecutionController:
         """Requeue the same task only after the host connectivity probe is healthy."""
         if type(limit) is not int or not 1 <= limit <= 10000:
             raise ValueError("limit must be between 1 and 10000")
+        with closing(sqlite3.connect(self.db_path)) as db:
+            rows = db.execute(
+                "SELECT id FROM tasks WHERE state='waiting_for_network' ORDER BY updated_at LIMIT ?",
+                (limit,),
+            ).fetchall()
+        if not rows:
+            return []
         provider = self._network_status_provider
         if not callable(provider):
             return []
@@ -3108,11 +3223,6 @@ class ExecutionController:
                 return []
         except Exception:
             return []
-        with closing(sqlite3.connect(self.db_path)) as db:
-            rows = db.execute(
-                "SELECT id FROM tasks WHERE state='waiting_for_network' ORDER BY updated_at LIMIT ?",
-                (limit,),
-            ).fetchall()
         resumed = []
         for (task_id,) in rows:
             with closing(sqlite3.connect(self.db_path, timeout=10)) as db, db:

@@ -139,3 +139,8 @@ When the reuse inventory finds code owners in `portable/` or `.ai-harness/runtim
 ## GitHub remote writes
 
 GitHub branch, file, commit and pull-request mutations are now guarded by the [GitHub write boundary](GITHUB_WRITE_BOUNDARY.md). The boundary requires a canonical repository target, exact SHA, path inventory, reviewed MCP schema and argument contract, a durable provider-operation claim and trusted approval. Unknown GitHub tools and tools without expected-SHA support fail closed.
+
+
+## Canonical plan/controller acceptance-matrix adoption
+
+A canonical plan can set `acceptance_matrix_required: true` to require a structured row for every acceptance criterion. The handler returns `implementation`, `positive_test`, `negative_test`, `integration_test`, `evidence_uri`, and `residual_risk` references. The controller binds each row and matrix digest to the plan's exact base SHA and records it in the existing canonical evidence ledger. A matrix is recorded as `passed` only when the rows and matrix event are signed; unsigned evidence remains `unknown`, so task completion alone does not close the parent goal. Legacy plans remain compatible unless this flag is set.
