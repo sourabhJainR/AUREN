@@ -196,6 +196,20 @@ def _paths(arguments: Mapping[str, Any]) -> tuple[str, ...]:
     return normalized
 
 
+def _authorize_paths(target: Any, paths: Sequence[str]) -> tuple[str, ...]:
+    try:
+        authorized = tuple(target.authorize_path(path) for path in paths)
+    except (PermissionError, ValueError) as exc:
+        raise GitHubWriteBoundaryError(
+            "GitHub file mutation contains an invalid or outside declared scope path"
+        ) from exc
+    if len(set(authorized)) != len(authorized):
+        raise GitHubWriteBoundaryError(
+            "GitHub file mutation contains paths that collide after normalization"
+        )
+    return authorized
+
+
 def _plan_target(plan: Any) -> Any:
     target = getattr(plan, "target", None)
     if target is None or not callable(getattr(target, "authorize_path", None)):
@@ -428,7 +442,7 @@ def preflight_github_tool(
         if expected_head_sha != target.base_sha:
             raise GitHubWriteBoundaryError("GitHub write expected head SHA is stale or differs from the approved base")
         base_sha = target.base_sha
-        paths = tuple(target.authorize_path(path) for path in _paths(arguments)) if operation in {
+        paths = _authorize_paths(target, _paths(arguments)) if operation in {
             "push_files", "create_or_update_file", "create_file", "update_file", "delete_file", "create_commit",
         } else ()
         if operation == "create_commit":

@@ -174,16 +174,14 @@ class GitHubWriteBoundaryTests(unittest.TestCase):
             "owner": "acme", "repo": "product", "branch": "feature/work",
             "expected_head_sha": SHA, "path": "src/main.py",
         }
-        for changes in (
-            {"repo": "other"},
-            {"branch": "main"},
-        ):
+        for changes in ({"repo": "other"}, {"branch": "main"}):
             arguments = dict(base)
             arguments.update(changes)
+            plan = make_plan(tool_contract_overrides={"create_or_update_file": arguments})
             with self.subTest(arguments=arguments), self.assertRaises(GitHubWriteBoundaryError):
                 preflight_github_tool(
                     argv=self.argv, tool_name="create_or_update_file",
-                    arguments=arguments, plan=self.plan,
+                    arguments=arguments, plan=plan,
                 )
 
     def test_stale_or_missing_expected_head_sha_is_denied(self):
@@ -191,36 +189,78 @@ class GitHubWriteBoundaryTests(unittest.TestCase):
             "owner": "acme", "repo": "product", "branch": "feature/work",
             "path": "src/main.py",
         }
-        for changes in ({"expected_head_sha": HEAD}, {}):
-            arguments = dict(base)
-            arguments.update(changes)
-            with self.subTest(arguments=arguments), self.assertRaises(GitHubWriteBoundaryError):
+        stale_arguments = dict(base, expected_head_sha=HEAD)
+        stale_plan = make_plan(tool_contract_overrides={"create_or_update_file": stale_arguments})
+        with self.assertRaisesRegex(GitHubWriteBoundaryError, "stale or differs"):
+            preflight_github_tool(
+                argv=self.argv, tool_name="create_or_update_file",
+                arguments=stale_arguments, plan=stale_plan,
+            )
+
+        missing_arguments = dict(base)
+        schema = _schema_for(missing_arguments)
+        schema["properties"]["expected_head_sha"] = {"type": "string"}
+        schema["required"].append("expected_head_sha")
+        missing_plan = make_plan(
+            tool_schema_overrides={"create_or_update_file": schema},
+            tool_contract_overrides={"create_or_update_file": missing_arguments},
+        )
+        with self.assertRaisesRegex(GitHubWriteBoundaryError, "trusted plan schema"):
+            preflight_github_tool(
+                argv=self.argv, tool_name="create_or_update_file",
+                arguments=missing_arguments, plan=missing_plan,
+            )
+
+    def test_file_mutation_rejects_paths_that_collide_after_normalization(self):
+        file_entries = [
+            {"path": "src/main.py", "content": "first"},
+            {"path": "src\\main.py", "content": "second"},
+        ]
+        for tool_name, extra in (
+            ("push_files", {}),
+            ("create_commit", {"parents": [SHA]}),
+        ):
+            arguments = {
+                "owner": "acme", "repo": "product", "branch": "feature/work",
+                "expected_head_sha": SHA, "files": file_entries, **extra,
+            }
+            plan = make_plan(tool_contract_overrides={tool_name: arguments})
+            with self.subTest(tool_name=tool_name), self.assertRaisesRegex(
+                GitHubWriteBoundaryError, "collide after normalization"
+            ):
                 preflight_github_tool(
-                    argv=self.argv, tool_name="create_or_update_file",
-                    arguments=arguments, plan=self.plan,
+                    argv=self.argv, tool_name=tool_name, arguments=arguments, plan=plan,
                 )
 
     def test_every_file_path_must_be_in_scope(self):
-        for path in ("../secrets/token.txt", "docs/unrelated.md", "src/private/token.txt"):
-            with self.subTest(path=path), self.assertRaises(GitHubWriteBoundaryError):
+        for path in ("../secrets/token.txt", "docs/unrelated.md", "private/token.txt"):
+            arguments = {
+                "owner": "acme", "repo": "product", "branch": "feature/work",
+                "expected_head_sha": SHA, "files": [{"path": path, "content": "x"}],
+            }
+            plan = make_plan(tool_contract_overrides={"push_files": arguments})
+            with self.subTest(path=path), self.assertRaisesRegex(
+                GitHubWriteBoundaryError, "invalid or outside declared scope"
+            ):
                 preflight_github_tool(
-                    argv=self.argv, tool_name="push_files",
-                    arguments={
-                        "owner": "acme", "repo": "product", "branch": "feature/work",
-                        "expected_head_sha": SHA, "files": [{"path": path, "content": "x"}],
-                    },
-                    plan=self.plan,
+                    argv=self.argv, tool_name="push_files", arguments=arguments, plan=plan,
                 )
 
     def test_file_mutation_requires_complete_path_inventory(self):
-        with self.assertRaises(GitHubWriteBoundaryError):
+        arguments = {
+            "owner": "acme", "repo": "product", "branch": "feature/work",
+            "expected_head_sha": SHA, "files": [{"content": "missing path"}],
+        }
+        schema = _schema_for(arguments)
+        schema["properties"]["files"]["items"]["properties"]["path"] = {"type": "string"}
+        schema["properties"]["files"]["items"]["required"].append("path")
+        plan = make_plan(
+            tool_schema_overrides={"push_files": schema},
+            tool_contract_overrides={"push_files": arguments},
+        )
+        with self.assertRaisesRegex(GitHubWriteBoundaryError, "trusted plan schema"):
             preflight_github_tool(
-                argv=self.argv, tool_name="push_files",
-                arguments={
-                    "owner": "acme", "repo": "product", "branch": "feature/work",
-                    "expected_head_sha": SHA, "files": [{"content": "missing path"}],
-                },
-                plan=self.plan,
+                argv=self.argv, tool_name="push_files", arguments=arguments, plan=plan,
             )
 
     def test_create_commit_requires_exactly_the_approved_parent(self):
