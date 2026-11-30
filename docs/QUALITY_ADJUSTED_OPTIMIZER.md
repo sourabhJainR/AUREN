@@ -39,3 +39,8 @@ A production claim still requires provider-specific pricing/usage receipts,
 persistent cache integration with verified tenant isolation, outage and stale
 cache tests, deterministic replay, paired task campaigns and independent
 quality evaluation. Synthetic or local estimates are not production savings.
+
+
+## Opt-in local persistent scoped cache
+
+`ContextPageCache` can opt into a single-host SQLite store with `persistence_path`. Only pages written through `put_scoped` are persisted; legacy unscoped pages remain process-local. The key and read/write boundary bind tenant, privacy scope and context/model/tool/policy/repository/rubric revisions. The store refreshes scope reads across local processes, supports scoped invalidation and bounds persisted entries. On POSIX the store directory/file are restricted to 0700/0600 where possible. This is local SQLite durability, not a distributed cache or production cross-host authorization/invalidation proof. The default remains memory-only.
