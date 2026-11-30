@@ -200,6 +200,27 @@ class GitHubWriteBoundaryTests(unittest.TestCase):
                     arguments=arguments, plan=self.plan,
                 )
 
+    def test_file_mutation_rejects_paths_that_collide_after_normalization(self):
+        file_entries = [
+            {"path": "src/main.py", "content": "first"},
+            {"path": "src\\main.py", "content": "second"},
+        ]
+        for tool_name, extra in (
+            ("push_files", {}),
+            ("create_commit", {"parents": [SHA]}),
+        ):
+            arguments = {
+                "owner": "acme", "repo": "product", "branch": "feature/work",
+                "expected_head_sha": SHA, "files": file_entries, **extra,
+            }
+            plan = make_plan(tool_contract_overrides={tool_name: arguments})
+            with self.subTest(tool_name=tool_name), self.assertRaisesRegex(
+                GitHubWriteBoundaryError, "collide after normalization"
+            ):
+                preflight_github_tool(
+                    argv=self.argv, tool_name=tool_name, arguments=arguments, plan=plan,
+                )
+
     def test_every_file_path_must_be_in_scope(self):
         for path in ("../secrets/token.txt", "docs/unrelated.md", "src/private/token.txt"):
             with self.subTest(path=path), self.assertRaises(GitHubWriteBoundaryError):
