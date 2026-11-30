@@ -247,14 +247,20 @@ class GitHubWriteBoundaryTests(unittest.TestCase):
                 )
 
     def test_file_mutation_requires_complete_path_inventory(self):
-        with self.assertRaises(GitHubWriteBoundaryError):
+        arguments = {
+            "owner": "acme", "repo": "product", "branch": "feature/work",
+            "expected_head_sha": SHA, "files": [{"content": "missing path"}],
+        }
+        schema = _schema_for(arguments)
+        schema["properties"]["files"]["items"]["properties"]["path"] = {"type": "string"}
+        schema["properties"]["files"]["items"]["required"].append("path")
+        plan = make_plan(
+            tool_schema_overrides={"push_files": schema},
+            tool_contract_overrides={"push_files": arguments},
+        )
+        with self.assertRaisesRegex(GitHubWriteBoundaryError, "trusted plan schema"):
             preflight_github_tool(
-                argv=self.argv, tool_name="push_files",
-                arguments={
-                    "owner": "acme", "repo": "product", "branch": "feature/work",
-                    "expected_head_sha": SHA, "files": [{"content": "missing path"}],
-                },
-                plan=self.plan,
+                argv=self.argv, tool_name="push_files", arguments=arguments, plan=plan,
             )
 
     def test_create_commit_requires_exactly_the_approved_parent(self):
