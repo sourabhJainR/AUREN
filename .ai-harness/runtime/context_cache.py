@@ -10,6 +10,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 import hashlib
 import json
+import os
+import sqlite3
+import time
+from contextlib import closing
+from pathlib import Path
 from typing import Iterable, Mapping
 
 
@@ -56,18 +61,181 @@ class ContextCacheScope:
 
 
 class ContextPageCache:
-    """Deterministic process-local cache with copy-on-write scoped pages."""
+    """Deterministic cache; optional SQLite persistence is local and scoped-only."""
 
-    def __init__(self, page_chars: int = 1800) -> None:
+    def __init__(
+        self, page_chars: int = 1800, *, persistence_path: str | Path | None = None,
+        max_persisted_pages: int = 5000,
+    ) -> None:
+        if type(max_persisted_pages) is not int or not 1 <= max_persisted_pages <= 100000:
+            raise ValueError("max_persisted_pages must be between 1 and 100000")
         self.page_chars = max(256, int(page_chars))
+        self.max_persisted_pages = max_persisted_pages
+        self._persistence_path = (
+            Path(persistence_path).expanduser().resolve() if persistence_path is not None else None
+        )
         self._pages: dict[str, ContextPage] = {}
         self.hits = 0
         self.misses = 0
+        if self._persistence_path is not None:
+            self._prepare_store()
+            self._load_scoped_pages()
 
     @staticmethod
     def _digest(kind: str, text: str, stable: bool) -> str:
         payload = f"{kind}\0{int(stable)}\0{text}".encode("utf-8")
         return hashlib.sha256(payload).hexdigest()[:16]
+
+    @staticmethod
+    def _scoped_key(scope_digest: str, content_digest: str) -> str:
+        return hashlib.sha256(f"{scope_digest}\0{content_digest}".encode("utf-8")).hexdigest()
+
+    def _connect(self):
+        if self._persistence_path is None:
+            raise RuntimeError("persistent cache store is not configured")
+        db = sqlite3.connect(self._persistence_path, timeout=5.0)
+        db.execute("PRAGMA busy_timeout=5000")
+        db.execute("PRAGMA synchronous=FULL")
+        return db
+
+    def _prepare_store(self) -> None:
+        path = self._persistence_path
+        if path is None:
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if os.name != "nt":
+            try:
+                path.parent.chmod(0o700)
+            except OSError:
+                pass
+        with closing(self._connect()) as db:
+            db.execute("PRAGMA journal_mode=WAL")
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS scoped_pages ("
+                "cache_key TEXT PRIMARY KEY, scope_digest TEXT NOT NULL, "
+                "page_id TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL, "
+                "digest TEXT NOT NULL, stable INTEGER NOT NULL, "
+                "created_at REAL NOT NULL, last_accessed REAL NOT NULL)"
+            )
+            db.execute(
+                "CREATE INDEX IF NOT EXISTS scoped_pages_scope_kind "
+                "ON scoped_pages(scope_digest, kind, last_accessed)"
+            )
+            db.commit()
+        if os.name != "nt" and path.exists():
+            try:
+                path.chmod(0o600)
+            except OSError:
+                pass
+
+    @staticmethod
+    def _row_to_page(row) -> tuple[str, ContextPage]:
+        key, scope_digest, page_id, kind, text, digest, stable = row
+        return key, ContextPage(page_id, kind, text, digest, bool(stable), scope_digest)
+
+    def _prune_store(self):
+        if self._persistence_path is None:
+            return []
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute(
+                "DELETE FROM scoped_pages WHERE cache_key NOT IN ("
+                "SELECT cache_key FROM scoped_pages ORDER BY last_accessed DESC, created_at DESC LIMIT ?)",
+                (self.max_persisted_pages,),
+            )
+            rows = db.execute(
+                "SELECT cache_key, scope_digest, page_id, kind, text, digest, stable "
+                "FROM scoped_pages ORDER BY last_accessed DESC, created_at DESC"
+            ).fetchall()
+            db.commit()
+        return rows
+
+    def _load_scoped_pages(self) -> None:
+        for row in self._prune_store():
+            key, page = self._row_to_page(row)
+            self._pages[key] = page
+
+    def _load_scoped_page(self, cache_key: str) -> ContextPage | None:
+        if self._persistence_path is None:
+            return None
+        with closing(self._connect()) as db:
+            row = db.execute(
+                "SELECT cache_key, scope_digest, page_id, kind, text, digest, stable "
+                "FROM scoped_pages WHERE cache_key=?",
+                (cache_key,),
+            ).fetchone()
+        return self._row_to_page(row)[1] if row else None
+
+    def _refresh_scope(self, scope_digest: str, kind: str) -> None:
+        if self._persistence_path is None:
+            return
+        with closing(self._connect()) as db:
+            rows = db.execute(
+                "SELECT cache_key, scope_digest, page_id, kind, text, digest, stable "
+                "FROM scoped_pages WHERE scope_digest=? AND kind=? ORDER BY last_accessed DESC",
+                (scope_digest, kind),
+            ).fetchall()
+        keys = set()
+        for row in rows:
+            key, page = self._row_to_page(row)
+            keys.add(key)
+            self._pages[key] = page
+        for key, page in list(self._pages.items()):
+            if page.scope_digest == scope_digest and page.kind == kind and key not in keys:
+                del self._pages[key]
+
+    def _touch_scoped(self, cache_keys: Iterable[str]) -> None:
+        keys = tuple(dict.fromkeys(cache_keys))
+        if not keys or self._persistence_path is None:
+            return
+        now = time.time()
+        with closing(self._connect()) as db:
+            db.executemany(
+                "UPDATE scoped_pages SET last_accessed=? WHERE cache_key=?",
+                [(now, key) for key in keys],
+            )
+            db.commit()
+
+    def _persist_scoped_page(self, cache_key: str, page: ContextPage) -> set[str]:
+        if self._persistence_path is None:
+            return set()
+        now = time.time()
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute(
+                "INSERT OR IGNORE INTO scoped_pages "
+                "(cache_key, scope_digest, page_id, kind, text, digest, stable, created_at, last_accessed) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    cache_key, page.scope_digest, page.page_id, page.kind, page.text,
+                    page.digest, int(page.stable), now, now,
+                ),
+            )
+            row = db.execute(
+                "SELECT scope_digest, page_id, kind, text, digest, stable "
+                "FROM scoped_pages WHERE cache_key=?",
+                (cache_key,),
+            ).fetchone()
+            expected = (
+                page.scope_digest, page.page_id, page.kind, page.text, page.digest, int(page.stable),
+            )
+            if row != expected:
+                db.rollback()
+                raise RuntimeError("persistent cache key collision or conflicting stored page")
+            db.execute("UPDATE scoped_pages SET last_accessed=? WHERE cache_key=?", (now, cache_key))
+            db.execute(
+                "DELETE FROM scoped_pages WHERE cache_key NOT IN ("
+                "SELECT cache_key FROM scoped_pages ORDER BY last_accessed DESC, created_at DESC LIMIT ?)",
+                (self.max_persisted_pages,),
+            )
+            remaining = {row[0] for row in db.execute("SELECT cache_key FROM scoped_pages").fetchall()}
+            db.commit()
+        return remaining
+
+    def _prune_memory(self, remaining_keys: set[str]) -> None:
+        for key, page in list(self._pages.items()):
+            if page.scope_digest and key not in remaining_keys:
+                del self._pages[key]
 
     def put(self, kind: str, text: str, *, stable: bool = False) -> ContextPage:
         value = text.strip()
@@ -84,25 +252,35 @@ class ContextPageCache:
     def put_scoped(
         self, scope: ContextCacheScope, kind: str, text: str, *, stable: bool = False,
     ) -> ContextPage:
-        """Write a page whose cache identity includes every scope revision."""
+        """Write scoped pages; persist only when an opt-in local store is configured."""
         if not isinstance(scope, ContextCacheScope):
             raise TypeError("scoped cache writes require ContextCacheScope")
         value = text.strip()
         content_digest = self._digest(kind, value, stable)
-        key = hashlib.sha256(
-            f"{scope.digest}\0{content_digest}".encode("utf-8")
-        ).hexdigest()
+        key = self._scoped_key(scope.digest, content_digest)
         existing = self._pages.get(key)
+        if existing is None and self._persistence_path is not None:
+            existing = self._load_scoped_page(key)
+            if existing is not None:
+                self._pages[key] = existing
         if existing is not None:
-            if existing.scope_digest != scope.digest or existing.kind != kind:
+            if (
+                existing.scope_digest != scope.digest or existing.kind != kind
+                or existing.digest != content_digest or existing.text != value
+                or existing.stable != stable
+            ):
                 raise RuntimeError("scoped cache key collision; refusing reuse")
             self.hits += 1
+            self._touch_scoped((key,))
             return existing
         self.misses += 1
         page = ContextPage(
             f"scope:{scope.digest[:16]}:{kind}:{content_digest}",
             kind, value, content_digest, stable, scope.digest,
         )
+        if self._persistence_path is not None:
+            remaining = self._persist_scoped_page(key, page)
+            self._prune_memory(remaining)
         self._pages[key] = page
         return page
 
@@ -115,6 +293,7 @@ class ContextPageCache:
             raise TypeError("scoped cache reads require ContextCacheScope")
         if budget_chars < 1:
             raise ValueError("budget_chars must be positive")
+        self._refresh_scope(scope.digest, kind)
         terms = {term.casefold() for term in query.split() if len(term) > 1}
         pages = [
             page for page in self._pages.values()
@@ -132,6 +311,8 @@ class ContextPageCache:
         self.hits += len(selected)
         if not selected:
             self.misses += 1
+        else:
+            self._touch_scoped(self._scoped_key(scope.digest, page.digest) for page in selected)
         return selected
 
     def invalidate_scoped(self, scope: ContextCacheScope, *, kind: str | None = None) -> int:
@@ -143,6 +324,17 @@ class ContextPageCache:
             if page.scope_digest == scope.digest and (kind is None or page.kind == kind):
                 del self._pages[key]
                 removed += 1
+        if self._persistence_path is not None:
+            with closing(self._connect()) as db:
+                query = "DELETE FROM scoped_pages WHERE scope_digest=?"
+                args: tuple[Any, ...] = (scope.digest,)
+                if kind is not None:
+                    query += " AND kind=?"
+                    args = (scope.digest, kind)
+                cursor = db.execute(query, args)
+                persisted_removed = cursor.rowcount
+                db.commit()
+            removed = max(removed, persisted_removed)
         return removed
 
     def page(self, kind: str, text: str, *, stable: bool = False) -> ContextPage:
