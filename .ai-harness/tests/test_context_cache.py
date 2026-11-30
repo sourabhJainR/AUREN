@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
+import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -90,6 +92,59 @@ class ContextPageCacheTests(unittest.TestCase):
         self.assertEqual(len(selected), 2)
         self.assertLessEqual(sum(len(page.text) + 1 for page in selected), 520)
 
+
+
+    def test_scoped_cache_survives_restart_and_refreshes_cross_process(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = Path(directory) / "cache.sqlite3"
+            scope = ContextCacheScope("tenant-a", "private", "ctx1", "model1", "tool1", "policy1", "repo1", "rubric1")
+            first = ContextPageCache(persistence_path=store)
+            page = first.put_scoped(scope, "repository", "durable scoped page")
+            second = ContextPageCache(persistence_path=store)
+            self.assertEqual([page.page_id], [p.page_id for p in second.search_scoped(scope, "repository", "durable")])
+            first.invalidate_scoped(scope)
+            self.assertEqual([], second.search_scoped(scope, "repository", "durable"))
+
+    def test_persistent_put_restores_page_after_cross_process_invalidation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = Path(directory) / "cache.sqlite3"
+            scope = ContextCacheScope("tenant-a", "private", "ctx1", "model1", "tool1", "policy1", "repo1", "rubric1")
+            writer = ContextPageCache(persistence_path=store)
+            page = writer.put_scoped(scope, "repository", "durable page")
+            invalidator = ContextPageCache(persistence_path=store)
+            self.assertEqual(1, invalidator.invalidate_scoped(scope))
+            restored = writer.put_scoped(scope, "repository", "durable page")
+            self.assertEqual(page.page_id, restored.page_id)
+            fresh = ContextPageCache(persistence_path=store)
+            self.assertEqual([restored.page_id], [p.page_id for p in fresh.search_scoped(scope, "repository", "durable")])
+
+    def test_persistent_cache_isolation_and_unscoped_pages_are_not_persisted(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = Path(directory) / "cache.sqlite3"
+            scope_a = ContextCacheScope("tenant-a", "private", "ctx1", "model1", "tool1", "policy1", "repo1", "rubric1")
+            scope_b = ContextCacheScope("tenant-b", "private", "ctx1", "model1", "tool1", "policy1", "repo1", "rubric1")
+            first = ContextPageCache(persistence_path=store)
+            first.put_scoped(scope_a, "repository", "tenant A secret")
+            first.put("legacy", "memory-only")
+            second = ContextPageCache(persistence_path=store)
+            self.assertEqual([], second.search_scoped(scope_b, "repository", "secret"))
+            self.assertEqual(["tenant A secret"], [p.text for p in second.search_scoped(scope_a, "repository", "secret")])
+            self.assertEqual([], second.search("legacy", "memory-only"))
+
+    def test_persistent_cache_bounds_entries_and_permissions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = Path(directory) / "cache.sqlite3"
+            cache = ContextPageCache(persistence_path=store, max_persisted_pages=2)
+            scopes = [
+                ContextCacheScope(f"tenant-{i}", "private", "ctx1", "model1", "tool1", "policy1", "repo1", "rubric1")
+                for i in range(3)
+            ]
+            for i, scope in enumerate(scopes):
+                cache.put_scoped(scope, "repository", f"page-{i}")
+            self.assertLessEqual(cache.stats()["scoped_pages"], 2)
+            if os.name != "nt":
+                self.assertEqual(0o600, store.stat().st_mode & 0o777)
+                self.assertEqual(0o700, store.parent.stat().st_mode & 0o777)
 
 if __name__ == "__main__":
     unittest.main()
