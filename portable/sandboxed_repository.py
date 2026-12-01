@@ -138,8 +138,6 @@ class SandboxedRepository:
     ) -> RepositoryExecutionResult:
         """Apply a bounded proposed patch only inside a disposable workspace."""
         enforce_execution_plan_subprocess()
-        if not commands:
-            raise ValueError("at least one command is required")
         if not files:
             raise ValueError("patch must contain at least one file")
         if len(files) > max_files:
