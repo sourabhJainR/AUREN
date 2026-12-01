@@ -324,15 +324,16 @@ def enforce_execution_plan_write(relative_path: str, *, root: str | Path | None 
     plan = _ACTIVE_PLAN.get()
     if plan is not None:
         expected_root = _ACTIVE_REPOSITORY_ROOT.get()
-        if expected_root is not None:
-            if root is None:
-                raise PermissionError("canonical plan write did not identify its workspace root")
-            try:
-                observed_root = Path(root).expanduser().resolve(strict=True)
-            except (OSError, RuntimeError) as exc:
-                raise PermissionError("canonical plan workspace root cannot be resolved") from exc
-            if observed_root != expected_root:
-                raise PermissionError("canonical plan write root does not match the approved repository root")
+        if expected_root is None:
+            raise PermissionError("canonical plan write requires a bound repository root")
+        if root is None:
+            raise PermissionError("canonical plan write did not identify its workspace root")
+        try:
+            observed_root = Path(root).expanduser().resolve(strict=True)
+        except (OSError, RuntimeError) as exc:
+            raise PermissionError("canonical plan workspace root cannot be resolved") from exc
+        if observed_root != expected_root:
+            raise PermissionError("canonical plan write root does not match the approved repository root")
         plan.authorize_path(relative_path)
 
 
