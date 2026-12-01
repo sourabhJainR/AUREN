@@ -481,6 +481,20 @@ class ImpactPolicyTests(unittest.TestCase):
         self.assertIn("tests.test_provider_operation_lifecycle", result["required_suites"])
         self.assertIn("tests.test_side_effect_ledger", result["required_suites"])
 
+    def test_sandboxed_repository_command_boundary_has_focused_impact_coverage(self):
+        expected = {
+            "portable/sandboxed_repository.py": {
+                "tests.test_sandboxed_repository", "tests.test_canonical_execution_plan",
+            },
+            "tests/test_sandboxed_repository.py": {"tests.test_sandboxed_repository"},
+        }
+        for path, required in expected.items():
+            with self.subTest(path=path):
+                impact = classify_path(path)
+                self.assertIsNotNone(impact)
+                self.assertTrue(impact.hardening_required)
+                self.assertTrue(required.issubset(set(impact.required_suites)))
+
     def test_final_status_distinguishes_all_four_outcomes(self):
         result = final_status(
             required=["core", "hardening"],
