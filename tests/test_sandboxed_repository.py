@@ -32,10 +32,10 @@ class SandboxedRepositoryTests(unittest.TestCase):
     def test_plan_scope_denies_execute_before_copy_or_process_launch(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
-            (root / "sample.py").write_text("print('ok')\\n")
+            (root / "sample.py").write_text("print('ok')\n")
             repo = SandboxedRepository(root)
             with execution_plan_scope(self._plan(), repository_root=root):
-                with patch("portable.sandboxed_repository.shutil.copytree") as copytree, \\
+                with patch("portable.sandboxed_repository.shutil.copytree") as copytree, \
                      patch("portable.sandboxed_repository.subprocess.run") as run:
                     with self.assertRaisesRegex(PermissionError, "raw subprocess execution is blocked"):
                         repo.execute((CommandSpec("run", ("python", "sample.py")),))
