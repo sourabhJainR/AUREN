@@ -191,7 +191,7 @@ class TestProviderCosts(unittest.TestCase):
             provider_id="openai",
             model_id="pinned-model-v1",
             usage={"input_tokens": 1, "output_tokens": 1},
-            now=datetime(2026, 12, 1, tzinfo=timezone.utc),
+            now=datetime(2030, 1, 1, tzinfo=timezone.utc),
         )
         self.assertEqual("catalog_expired", result["reason"])
 
