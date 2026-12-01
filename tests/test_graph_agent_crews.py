@@ -49,6 +49,14 @@ class GraphAgentCrewTests(unittest.TestCase):
         } <= ids)
         self.assertEqual(first.graph_digest, second.graph_digest)
 
+    def test_secure_requirement_selects_security_privacy_crew(self):
+        team, _graph = self.make_team(lambda _state: "ok")
+        intent = "deliver secure database-backed web UI"
+        plan = team.plan_crews(intent)
+        ids = {item.crew_id for item in plan.assignments}
+        self.assertIn("security_privacy", ids)
+        self.assertIn("security_privacy", team.required_personas(intent))
+
     def test_routes_python_rust_java_react_and_angular_crews(self):
         team, _graph = self.make_team(lambda _state: "ok")
         intent = "Implement Python FastAPI, Rust Cargo, Java Spring Boot, React TSX, and Angular RxJS modules"

@@ -189,7 +189,7 @@ def _default_crews() -> tuple[CrewDefinition, ...]:
             ("frontend_ui", "qa_reviewer", "end_user_validation"),
         ),
         CrewDefinition(
-            "security_privacy", "Security and privacy", ("security", "privacy", "auth", "authorization", "permission", "secret", "token", "threat", "tenant", "injection"),
+            "security_privacy", "Security and privacy", ("security", "secure", "privacy", "auth", "authorization", "permission", "secret", "token", "threat", "tenant", "injection"),
             "Threat-model consequential changes; minimize privilege and data exposure; verify fail-closed and rollback behavior.",
             ("threat model", "security tests", "data-flow/authority review", "residual risks"),
             ("inspect_security", "propose_mitigations", "run_security_tests", "block_unsafe_change"),
