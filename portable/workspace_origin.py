@@ -26,7 +26,7 @@ def repository_identity(value:str)->str:
         parsed=urlparse(text)
         if parsed.scheme not in {"https","ssh"} or not parsed.hostname or parsed.query or parsed.fragment: raise ValueError("repository URL must identify a host without query or fragment")
         if parsed.scheme=="https" and (parsed.username or parsed.password): raise ValueError("HTTPS repository URL must not embed credentials")
-        if parsed.scheme=="ssh" and parsed.username not in {None,"git"}: raise ValueError("SSH repository URL must use the git user")
+        if parsed.scheme=="ssh" and (parsed.username not in {None,"git"} or parsed.password): raise ValueError("SSH repository URL must use the git user without password material")
         if parsed.port is not None: raise ValueError("repository URL must not contain a port")
         path=parsed.path.strip("/")
         if path.endswith(".git"): path=path[:-4]
@@ -37,7 +37,12 @@ def repository_identity(value:str)->str:
             host,path=scp.group(1).casefold(),scp.group(2)
             if path.endswith(".git"): path=path[:-4]
             parts=path.split("/")
-        else: parts=text.split("/"); host="github.com"
+        else:
+            parts=text.split("/")
+            if len(parts)==3 and "." in parts[0] and _PART.fullmatch(parts[0]):
+                host=parts[0].casefold()
+                parts=parts[1:]
+            else: host="github.com"
     if len(parts)!=2 or any(not _PART.fullmatch(p) or p in {".",".."} for p in parts): raise ValueError("repository must identify exactly owner/repository")
     return f"{host}/{parts[0].casefold()}/{parts[1].casefold()}"
 def _path(value:Any)->str:
