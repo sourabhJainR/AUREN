@@ -24,7 +24,7 @@ def catalog_document(*, entries=None):
         "catalog_version": "test-catalog-v1",
         "currency": "USD",
         "published_at": "2026-11-01T00:00:00Z",
-        "valid_until": "2026-12-01T00:00:00Z",
+        "valid_until": "2030-01-01T00:00:00Z",
         "source_policy": "official-provider-pricing",
         "entries": entries if entries is not None else [{
             "provider_id": "openai",
@@ -96,7 +96,7 @@ class TestProviderCosts(unittest.TestCase):
             provider_id="openai",
             model_id="pinned-model-v1",
             usage={"input_tokens": 100, "output_tokens": 100},
-            now=datetime(2026, 12, 2, tzinfo=timezone.utc),
+            now=datetime(2030, 1, 2, tzinfo=timezone.utc),
         )
         self.assertEqual("catalog_expired", result["reason"])
 
