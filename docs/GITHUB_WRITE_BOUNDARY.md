@@ -50,6 +50,12 @@ The authority resolver can read the host-created contract from `call_binding.git
 - For branch/file writes, `base_sha` is the expected current head of the implementation branch. For PR operations, `base_sha` is the expected current head of the declared PR base branch; `expected_head_sha` separately binds the PR head branch.
 - The read-only allowlist is explicit. New GitHub tools must be reviewed before they are added.
 
+## Local command execution boundary
+
+`SandboxedRepository` copies a checkout to a temporary directory and applies an executable allowlist, but it does not provide OS-level filesystem, process, or network isolation. A child process still runs with the host user's permissions. It is therefore not evidence for the `isolated_sandbox` capability.
+
+While a canonical execution plan is active, `SandboxedRepository.execute`, `execute_patch`, and the underlying command runner reject execution before copying files, applying a patch, or launching a process. This is an interim fail-closed boundary. Plan-scoped command execution remains unavailable until a trusted host probe identifies a real OS sandbox with enforced filesystem and network-egress limits.
+
 ## Scope and remaining work
 
 This boundary covers GitHub MCP tools routed through `MCPStdioToolAdapter`. Existing AUREN GitHub CLI wrappers already reject subprocess execution while a canonical execution plan is active. It does not make arbitrary Python network calls or a malicious MCP server safe; those still require OS sandboxing, network egress controls and a trusted server binary. Issue #1436 remains open until every external repository write adapter is covered and independent evidence custody is in place.
