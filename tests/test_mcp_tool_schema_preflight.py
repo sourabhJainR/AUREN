@@ -128,6 +128,88 @@ for line in sys.stdin:
             adapter({"query": "inspect", "state": {"workspace_root": str(self.root)}})
         self.assertFalse(marker.exists())
 
+
+    def assert_inventory_rejected_before_call(self, pages, message):
+        adapter, marker, _ = self.adapter(self.schema, pages=pages)
+        with self.assertRaisesRegex(AdapterUnavailable, message):
+            adapter({"query": "inspect", "state": {"workspace_root": str(self.root)}})
+        self.assertFalse(marker.exists())
+
+    def test_non_mapping_inventory_entry_blocks_before_tool_call(self):
+        pages = {
+            "first": {
+                "tools": [
+                    {"name": "inspect", "inputSchema": self.schema},
+                    None,
+                ],
+            },
+        }
+        self.assert_inventory_rejected_before_call(pages, "invalid tool entry")
+
+    def test_invalid_tool_names_block_before_tool_call(self):
+        for invalid_name in (None, "", "bad\\nname", "x" * 129):
+            with self.subTest(invalid_name=repr(invalid_name)):
+                pages = {
+                    "first": {
+                        "tools": [
+                            {"name": "inspect", "inputSchema": self.schema},
+                            {"name": invalid_name, "inputSchema": {"type": "object"}},
+                        ],
+                    },
+                }
+                self.assert_inventory_rejected_before_call(pages, "invalid tool name")
+
+    def test_invalid_pagination_cursors_block_before_tool_call(self):
+        for cursor in ([], "", "x" * 1025, "bad\\ncursor"):
+            with self.subTest(cursor=repr(cursor)):
+                pages = {
+                    "first": {
+                        "tools": [{"name": "inspect", "inputSchema": self.schema}],
+                        "nextCursor": cursor,
+                    },
+                }
+                self.assert_inventory_rejected_before_call(pages, "invalid pagination cursor")
+
+    def test_per_page_tool_limit_blocks_before_tool_call(self):
+        tools = [
+            {"name": f"tool-{index}", "inputSchema": {"type": "object"}}
+            for index in range(129)
+        ]
+        self.assert_inventory_rejected_before_call(
+            {"first": {"tools": tools}},
+            "per-page tool limit",
+        )
+
+    def test_total_tool_inventory_limit_blocks_before_tool_call(self):
+        pages = {}
+        for page in range(5):
+            cursor = "first" if page == 0 else f"cursor-{page}"
+            tools = [
+                {"name": f"tool-{page * 128 + index}", "inputSchema": {"type": "object"}}
+                for index in range(128)
+            ]
+            result = {"tools": tools}
+            if page < 4:
+                result["nextCursor"] = f"cursor-{page + 1}"
+            pages[cursor] = result
+        self.assert_inventory_rejected_before_call(
+            pages,
+            "bounded tool inventory",
+        )
+
+    def test_page_limit_blocks_before_tool_call(self):
+        pages = {}
+        for page in range(8):
+            cursor = "first" if page == 0 else f"cursor-{page}"
+            pages[cursor] = {
+                "tools": [{"name": f"tool-{page}", "inputSchema": {"type": "object"}}],
+                "nextCursor": f"cursor-{page + 1}",
+            }
+        self.assert_inventory_rejected_before_call(
+            pages,
+            "pagination page limit",
+        )
+
     def test_argument_change_blocks_before_tool_call(self):
         adapter, marker, _ = self.adapter(self.schema)
         with self.assertRaises(AdapterUnavailable):
