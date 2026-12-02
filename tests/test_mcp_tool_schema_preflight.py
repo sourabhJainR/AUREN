@@ -147,7 +147,7 @@ for line in sys.stdin:
         self.assert_inventory_rejected_before_call(pages, "invalid tool entry")
 
     def test_invalid_tool_names_block_before_tool_call(self):
-        for invalid_name in (None, "", "bad\\nname", "x" * 129):
+        for invalid_name in (None, "", "bad\nname", "x" * 129):
             with self.subTest(invalid_name=repr(invalid_name)):
                 pages = {
                     "first": {
@@ -160,7 +160,7 @@ for line in sys.stdin:
                 self.assert_inventory_rejected_before_call(pages, "invalid tool name")
 
     def test_invalid_pagination_cursors_block_before_tool_call(self):
-        for cursor in ([], "", "x" * 1025, "bad\\ncursor"):
+        for cursor in ([], "", "x" * 1025, "bad\ncursor"):
             with self.subTest(cursor=repr(cursor)):
                 pages = {
                     "first": {
