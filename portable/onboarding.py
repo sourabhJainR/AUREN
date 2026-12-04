@@ -735,6 +735,16 @@ def doctor(project_root: str | Path = ".") -> dict[str, Any]:
             "available": False, "provider": "ollama-compatible",
             "models": [], "status": "probe_failed", "reason": type(exc).__name__,
         }
+    try:
+        report["local_mcp_endpoint"] = {
+            "status": "ready",
+            "url": resolve_local_mcp_url(),
+        }
+    except OnboardingError as exc:
+        report["local_mcp_endpoint"] = {
+            "status": "not_running",
+            "reason": str(exc),
+        }
     report["repository"] = inspect_repository(root)
     profile_error = runtime_profile.get("profile_error")
     report["readiness"] = _first_run_readiness(
