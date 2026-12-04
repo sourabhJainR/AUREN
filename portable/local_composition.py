@@ -620,11 +620,27 @@ class LocalRuntimeComposition:
                 self.vibe_host_config = config
                 self.vibe_host_config_digest = config_digest
                 self.vibe_host_status = {**readiness, "config_digest": config_digest}
-        except FileNotFoundError:
-            self.vibe_host_status = {"status": "not_configured"}
+        except FileNotFoundError as exc:
+            self.vibe_host_status = {
+                "status": "not_configured",
+                "issues": ["host_config_missing"],
+                "blockers": [{
+                    "code": "host_config_missing",
+                    "blocking": True,
+                    "remediation": "Create ~/.auren/vibe-coding/host.json with a reviewed provider, reviewer, test commands, security MCP and isolated-worktree policy, then rerun auren doctor.",
+                }],
+                "reason": str(exc),
+            }
         except Exception as exc:
             self.vibe_host_status = {
-                "status": "blocked", "reason": type(exc).__name__,
+                "status": "blocked",
+                "issues": ["host_config_invalid"],
+                "blockers": [{
+                    "code": "host_config_invalid",
+                    "blocking": True,
+                    "remediation": f"Repair the local Vibe Coding host configuration: {exc}",
+                }],
+                "reason": str(exc),
             }
 
         graph = Graph([
@@ -843,8 +859,18 @@ class LocalRuntimeComposition:
         remote_policy_digest = _remote_policy_digest()
         vibe_ready = self.vibe_host_config is not None and self.vibe_host_status.get("status") == "ready"
         if requested_mode == "coding" and not vibe_ready:
+            blockers = self.vibe_host_status.get("blockers", [])
+            if isinstance(blockers, list) and blockers:
+                detail = "; ".join(
+                    f"{item.get('code', 'unknown')}: {item.get('remediation', 'resolve this blocker')}"
+                    for item in blockers if isinstance(item, Mapping)
+                )
+            else:
+                issues = self.vibe_host_status.get("issues", [])
+                detail = "; ".join(str(item) for item in issues) if isinstance(issues, list) else ""
             raise LocalProviderNotConfigured(
-                "coding execution was requested but the Vibe Coding host is not ready; configure the local host and run auren doctor"
+                "coding execution was blocked before task creation; "
+                + (detail or "configure the local host and run auren doctor")
             )
         if remote_principal and (not vibe_ready or requested_mode == "proposal"):
             raise LocalProviderNotConfigured(
