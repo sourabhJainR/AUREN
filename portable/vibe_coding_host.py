@@ -608,6 +608,7 @@ class ProviderCliAgent:
             if not (
                 self.capability.supports("workspace_write")
                 and self.capability.supports("isolated_worktree")
+                and self.capability.supports("os_sandbox")
                 and isinstance(write_args, list) and bool(write_args)
                 and all(isinstance(item, str) for item in write_args)
                 and isinstance(execution.get("read_args"), list)
@@ -2814,6 +2815,7 @@ def inspect_vibe_host_readiness(config: VibeHostConfig, *, provider_fabric: Any 
             callable(getattr(writer, "supports", None))
             and writer.supports("workspace_write")
             and writer.supports("isolated_worktree")
+            and writer.supports("os_sandbox")
             and isinstance(write_args, list) and bool(write_args)
             and isinstance(execution.get("read_args"), list) and bool(execution.get("read_args"))
             and execution.get("prompt_transport", "stdin") in {"stdin", "argument"}
