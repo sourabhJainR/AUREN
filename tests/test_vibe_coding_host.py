@@ -2052,13 +2052,28 @@ class VibeHostReadinessTests(unittest.TestCase):
         self.assertIn("provider_idempotency_not_declared:production_deploy", result["issues"])
         self.assertIn("provider_lookup_not_authoritative:production_deploy", result["issues"])
 
-    def test_gemini_cli_is_not_invoked_with_claude_command_line_flags(self):
-        with self.assertRaisesRegex(AdapterUnavailable, "unsupported Vibe Coding CLI adapter"):
-            ProviderCliAgent(provider="gemini", allow_workspace_writes=False)
+    def test_gemini_cli_requires_an_explicit_invocation_contract(self):
+        from types import SimpleNamespace
+        class Fabric:
+            def discover(self):
+                return {
+                    "gemini": SimpleNamespace(
+                        command="gemini",
+                        execution={},
+                        supports=lambda capability: capability == "agent",
+                    )
+                }
+        agent = ProviderCliAgent(
+            provider="gemini", allow_workspace_writes=False,
+            provider_fabric=Fabric(),
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            with self.assertRaisesRegex(AdapterUnavailable, "invocation arguments"):
+                agent({
+                    "stage": "idea", "intent": "inspect a project",
+                    "state": {"workspace_root": temp},
+                })
 
-
-if __name__ == "__main__":
-    unittest.main()
 
     def test_manifest_configured_provider_can_be_used_for_workspace_writes(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -2074,11 +2089,13 @@ if __name__ == "__main__":
                 "schema_version": "auren-agent-provider-v1",
                 "provider": "my-agent",
                 "command": str(command),
-                "capabilities": ["agent", "structured_output", "workspace_write", "isolated_worktree"],
+                "capabilities": ["agent", "structured_output", "workspace_write", "isolated_worktree", "os_sandbox"],
                 "write_acceptance": {
                     "status": "passed",
                     "provider_version": provider_version,
                     "evidence_ref": "acceptance://my-agent/python-fixture",
+                    "isolation": "os_sandbox",
+                    "escape_attempts_denied": True,
                 },
                 "execution": {
                     "prompt_transport": "stdin",
@@ -2176,3 +2193,7 @@ if __name__ == "__main__":
         self.assertEqual("blocked", result["status"])
         self.assertIn("provider_workspace_write_capability_missing", result["issues"])
         self.assertTrue(any(item["remediation"] for item in result["blockers"]))
+
+
+if __name__ == "__main__":
+    unittest.main()
