@@ -2060,6 +2060,7 @@ class VibeHostReadinessTests(unittest.TestCase):
                     "gemini": SimpleNamespace(
                         command="gemini",
                         execution={},
+                        authenticated=True,
                         supports=lambda capability: capability == "agent",
                     )
                 }
@@ -2097,6 +2098,7 @@ class VibeHostReadinessTests(unittest.TestCase):
                     "isolation": "os_sandbox",
                     "escape_attempts_denied": True,
                 },
+                "auth_probe_args": ["--version"],
                 "execution": {
                     "prompt_transport": "stdin",
                     "read_args": ["run", "--json", "--workspace", "{workspace}", "--read-only"],
@@ -2156,6 +2158,7 @@ class VibeHostReadinessTests(unittest.TestCase):
                 self.command = command
                 self.capabilities = tuple(capabilities)
                 self.execution = execution or {}
+                self.authenticated = True
             def supports(self, capability):
                 return capability in self.capabilities
         config = VibeHostReadinessTests._config()
@@ -2180,6 +2183,7 @@ class VibeHostReadinessTests(unittest.TestCase):
         class ReadOnlyProvider:
             command = "/fake/read-only-agent"
             execution = {"read_args": ["read"]}
+            authenticated = True
             def supports(self, capability):
                 return capability == "agent"
         config = VibeHostReadinessTests._config()
