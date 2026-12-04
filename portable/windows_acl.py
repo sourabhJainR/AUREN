@@ -38,20 +38,11 @@ def enforce_private_acl(path: str | Path, *, directory: bool) -> None:
     sid = _current_user_sid()
     script = r"""
 $ErrorActionPreference = 'Stop'
-# Clear duplicate formatting metadata before loading the security cmdlets.
-# This does not change filesystem ACLs; the DACL is set and verified below.
-Remove-TypeData -TypeName System.Security.AccessControl.ObjectSecurity -ErrorAction SilentlyContinue
-Import-Module Microsoft.PowerShell.Security -Force -ErrorAction Stop
-if (-not (Get-Command -Name Get-Acl -ErrorAction SilentlyContinue)) {
-    throw "Microsoft.PowerShell.Security did not provide Get-Acl"
-}
-if (-not (Get-Command -Name Set-Acl -ErrorAction SilentlyContinue)) {
-    throw "Microsoft.PowerShell.Security did not provide Set-Acl"
-}
 $path = $env:AUREN_ACL_TARGET
-$acl = Get-Acl -LiteralPath $path
+# Use .NET filesystem ACL APIs directly; avoid dependence on PowerShell cmdlets/module loading.
+if ($env:AUREN_ACL_DIRECTORY -eq '1') { $acl = [System.IO.Directory]::GetAccessControl($path) } else { $acl = [System.IO.File]::GetAccessControl($path) }
 $acl.SetAccessRuleProtection($true, $false)
-foreach ($existing in @($acl.Access)) { [void]$acl.RemoveAccessRuleAll($existing) }
+foreach ($existing in @($acl.Access)) { if ($null -ne $existing) { [void]$acl.RemoveAccessRuleAll($existing) } }
 $userSid = New-Object System.Security.Principal.SecurityIdentifier($env:AUREN_ACL_USER_SID)
 $systemSid = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-18')
 $inheritance = [System.Security.AccessControl.InheritanceFlags]::None
@@ -65,8 +56,7 @@ $userRule = New-Object System.Security.AccessControl.FileSystemAccessRule($userS
 $systemRule = New-Object System.Security.AccessControl.FileSystemAccessRule($systemSid, $full, $inheritance, $propagation, $allow)
 $acl.AddAccessRule($userRule)
 $acl.AddAccessRule($systemRule)
-Set-Acl -LiteralPath $path -AclObject $acl
-$verified = Get-Acl -LiteralPath $path
+if ($env:AUREN_ACL_DIRECTORY -eq '1') { [System.IO.Directory]::SetAccessControl($path, $acl); $verified = [System.IO.Directory]::GetAccessControl($path) } else { [System.IO.File]::SetAccessControl($path, $acl); $verified = [System.IO.File]::GetAccessControl($path) }
 $rules = @($verified.Access)
 $identities = @($rules | ForEach-Object { $_.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value })
 if ($rules.Count -ne 2 -or $identities -notcontains $env:AUREN_ACL_USER_SID -or $identities -notcontains 'S-1-5-18') { exit 4 }

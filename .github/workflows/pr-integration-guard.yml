@@ -34,7 +34,7 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          EVENT_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           python scripts/pr_integration_guard.py \
@@ -42,7 +42,7 @@ jobs:
             --pr "$PR_NUMBER" \
             --base-ref "refs/remotes/origin/$BASE_REF" \
             --head-ref "$HEAD_SHA" \
-            --base-sha "$BASE_SHA" \
+            --base-sha "$(git rev-parse --verify "refs/remotes/origin/$BASE_REF^{commit}")" \
             --head-sha "$HEAD_SHA"
       - name: Verify merge queue checkout
         if: github.event_name == 'merge_group'
