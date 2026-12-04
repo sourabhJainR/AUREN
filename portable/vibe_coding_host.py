@@ -654,7 +654,7 @@ class ProviderCliAgent:
                 "--ask-for-approval", "never", "-",
             ]
             completed = _run(argv, cwd=root, timeout=self.timeout_seconds, env=_safe_env(self.env_allowlist), input_text=prompt)
-        elif self.provider == "claude":
+        elif self.provider == "claude" and not self.capability.supports("workspace_write"):
             argv = [
                 self.capability.command or "claude", "-p", "--output-format", "json",
                 "--permission-mode", "plan", "--tools", "Read,Grep,Glob",
@@ -680,12 +680,15 @@ class ProviderCliAgent:
             else:
                 raise AdapterUnavailable("provider prompt_transport must be stdin or argument")
             argv = [self.capability.command or self.provider]
+            if transport == "argument" and len(prompt.encode("utf-8")) > 16_000:
+                raise AdapterUnavailable("argument-based provider prompts are limited to 16 KiB; use stdin transport")
             for item in template:
+                unresolved = item.replace("{workspace}", "").replace("{prompt}", "")
+                if "{" in unresolved or "}" in unresolved:
+                    raise AdapterUnavailable("provider invocation contains an unsupported placeholder")
                 item = item.replace("{workspace}", str(root))
                 if "{prompt}" in item:
                     item = item.replace("{prompt}", prompt)
-                if "{" in item or "}" in item:
-                    raise AdapterUnavailable("provider invocation contains an unsupported placeholder")
                 argv.append(item)
             completed = _run(
                 argv, cwd=root, timeout=self.timeout_seconds,
