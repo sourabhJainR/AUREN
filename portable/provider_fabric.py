@@ -28,6 +28,7 @@ CAPABILITIES = (
     "background_execution",
     "workspace_write",
     "isolated_worktree",
+    "os_sandbox",
 )
 
 
@@ -62,7 +63,7 @@ class RoutingDecision:
 
 DEFAULT_PROVIDERS: dict[str, tuple[str, ...]] = {
     "claude": ("agent", "subagent", "hooks", "session_resume", "structured_output", "tool_interception", "mcp", "background_execution"),
-    "codex": ("agent", "subagent", "session_resume", "structured_output", "mcp", "workspace_write", "isolated_worktree"),
+    "codex": ("agent", "subagent", "session_resume", "structured_output", "mcp", "workspace_write", "isolated_worktree", "os_sandbox"),
     "gemini": ("agent", "subagent", "hooks", "session_resume", "structured_output", "mcp"),
     "copilot": ("agent", "subagent", "hooks", "structured_output", "mcp"),
 }
@@ -124,11 +125,14 @@ class ProviderFabric:
                     and isinstance(acceptance.get("provider_version"), str)
                     and acceptance.get("provider_version") == version
                     and "isolated_worktree" in capabilities
+                    and "os_sandbox" in capabilities
+                    and acceptance.get("isolation") == "os_sandbox"
+                    and acceptance.get("escape_attempts_denied") is True
                 )
                 if not accepted:
                     capabilities = tuple(
                         item for item in capabilities
-                        if item not in {"workspace_write", "isolated_worktree"}
+                        if item not in {"workspace_write", "isolated_worktree", "os_sandbox"}
                     )
             evidence: list[str] = []
             if command:
