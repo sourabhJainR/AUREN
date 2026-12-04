@@ -599,6 +599,10 @@ class ProviderCliAgent:
                 "~/.auren/providers/<provider>.json with an explicit command and invocation contract"
             )
         self.capability = discovered[self.provider]
+        if getattr(self.capability, "authenticated", None) is False:
+            raise AdapterUnavailable(
+                f"{self.provider} CLI is not authenticated; sign in with that provider's documented login command and rerun auren doctor"
+            )
         self.allow_workspace_writes = allow_workspace_writes
         self.timeout_seconds = timeout_seconds
         self.env_allowlist = tuple(env_allowlist)
@@ -2807,7 +2811,11 @@ def inspect_vibe_host_readiness(config: VibeHostConfig, *, provider_fabric: Any 
     writer = discovered.get(config.provider) if isinstance(config.provider, str) else None
     if writer is None or not getattr(writer, "command", None):
         issues.append("provider_cli_missing")
-    elif config.allow_workspace_writes and config.provider != "codex":
+    elif getattr(writer, "authenticated", None) is False:
+        issues.append("provider_cli_not_authenticated")
+    elif getattr(writer, "authenticated", None) is None:
+        warnings.append("provider_cli_auth_not_verified")
+    if writer is not None and getattr(writer, "command", None) and config.allow_workspace_writes and config.provider != "codex":
         execution = getattr(writer, "execution", {})
         execution = execution if isinstance(execution, Mapping) else {}
         write_args = execution.get("write_args")
@@ -2841,7 +2849,11 @@ def inspect_vibe_host_readiness(config: VibeHostConfig, *, provider_fabric: Any 
             reviewer_capability = discovered.get(reviewer)
             if reviewer_capability is None or not getattr(reviewer_capability, "command", None):
                 issues.append("reviewer_cli_missing")
-            elif reviewer not in {"codex", "claude"}:
+            elif getattr(reviewer_capability, "authenticated", None) is False:
+                issues.append("reviewer_cli_not_authenticated")
+            elif getattr(reviewer_capability, "authenticated", None) is None:
+                warnings.append("reviewer_cli_auth_not_verified")
+            if reviewer_capability is not None and getattr(reviewer_capability, "command", None) and reviewer not in {"codex", "claude"}:
                 reviewer_execution = getattr(reviewer_capability, "execution", {})
                 if not isinstance(reviewer_execution, Mapping) or not reviewer_execution.get("read_args"):
                     issues.append("reviewer_invocation_not_configured")
@@ -2910,6 +2922,8 @@ def inspect_vibe_host_readiness(config: VibeHostConfig, *, provider_fabric: Any 
         "reviewer_must_differ_from_implementation_provider": "Select a different reviewer provider or configure a separately governed independent_review MCP tool.",
         "reviewer_cli_missing": "Install the configured reviewer CLI or select an available distinct reviewer.",
         "reviewer_invocation_not_configured": "Add a read_args invocation contract to the configured reviewer manifest.",
+        "provider_cli_not_authenticated": "Sign in to the configured writer CLI, then rerun auren doctor.",
+        "reviewer_cli_not_authenticated": "Sign in to the configured reviewer CLI, then rerun auren doctor.",
     }
     blockers = [
         {
@@ -2929,6 +2943,7 @@ def inspect_vibe_host_readiness(config: VibeHostConfig, *, provider_fabric: Any 
         "tool_commands": tool_status,
         "issues": issues,
         "blockers": blockers,
+        "warnings": warnings,
         "reason": issues[0] if issues else None,
     }
 
