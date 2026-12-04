@@ -135,12 +135,40 @@ class CanonicalExecutionPlanTests(unittest.TestCase):
 
     def test_guarded_filesystem_enforces_plan_scope(self):
         plan = CanonicalExecutionPlan.from_mapping(self.plan())
-        with execution_plan_scope(plan):
+        with execution_plan_scope(plan, repository_root=self.root):
             write_workspace_text(self.root, "output/result.txt", "allowed")
             with self.assertRaises(PermissionError):
                 write_workspace_text(self.root, "secrets/result.txt", "denied")
         self.assertEqual((self.root / "output/result.txt").read_text(encoding="utf-8"), "allowed")
         self.assertFalse((self.root / "secrets/result.txt").exists())
+
+    def test_unbound_plan_scope_denies_write_before_side_effect(self):
+        plan = CanonicalExecutionPlan.from_mapping(self.plan())
+        with execution_plan_scope(plan):
+            with self.assertRaisesRegex(PermissionError, "bound repository root"):
+                write_workspace_text(self.root, "output/unbound.txt", "denied")
+        self.assertFalse((self.root / "output/unbound.txt").exists())
+
+    def test_bound_plan_scope_rejects_another_workspace_root(self):
+        plan = CanonicalExecutionPlan.from_mapping(self.plan())
+        with tempfile.TemporaryDirectory() as other:
+            with execution_plan_scope(plan, repository_root=self.root):
+                with self.assertRaisesRegex(PermissionError, "does not match"):
+                    write_workspace_text(other, "output/escaped.txt", "denied")
+            self.assertFalse((Path(other) / "output/escaped.txt").exists())
+
+    def test_bound_plan_scope_rejects_symlink_to_another_workspace_root(self):
+        plan = CanonicalExecutionPlan.from_mapping(self.plan())
+        with tempfile.TemporaryDirectory() as other:
+            link = self.root / "external-workspace"
+            try:
+                link.symlink_to(other, target_is_directory=True)
+            except (OSError, NotImplementedError) as exc:
+                self.skipTest(f"directory symlinks are unavailable: {exc}")
+            with execution_plan_scope(plan, repository_root=self.root):
+                with self.assertRaisesRegex(PermissionError, "does not match"):
+                    write_workspace_text(link, "output/escaped.txt", "denied")
+            self.assertFalse((Path(other) / "output/escaped.txt").exists())
 
     def test_plan_scoped_work_denies_raw_subprocess(self):
         plan = CanonicalExecutionPlan.from_mapping(self.plan())

@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 from pathlib import Path
 
+from portable.canonical_execution_plan import CanonicalExecutionPlan, execution_plan_scope
 from portable.agency_evolution_gates import ImprovementJournal
 from portable.engineering_recovery import EngineeringRecoveryLedger, GraphRunRecoveryBridge
 from portable.graph_worker_lifecycle import GraphWorkerLifecycle
@@ -54,6 +55,33 @@ class GraphWorkspaceAdoptionTests(unittest.TestCase):
 
     def tearDown(self):
         self.temp.cleanup()
+
+    def test_canonical_plan_blocks_graph_workspace_git_before_workspace_creation(self):
+        plan = CanonicalExecutionPlan.from_mapping({
+            "target": {
+                "repository": "acme/product",
+                "branch": "main",
+                "base_sha": self.base,
+                "allowed_paths": ["src/**"],
+                "governance_repository": "acme/auren",
+            },
+            "requirements": ["Create an isolated worker worktree."],
+            "acceptance": ["Unbound worktree Git operations fail closed."],
+            "required_capabilities": ["workspace_filesystem"],
+            "capabilities": [{
+                "name": "workspace_filesystem",
+                "available": True,
+                "evidence": "synthetic test host",
+            }],
+            "stopping_condition": "Stop before any ungoverned worktree operation.",
+        })
+        workspace_root = self.root / "plan-scoped-workspaces"
+        with execution_plan_scope(plan, repository_root=self.repo):
+            with patch("portable.graph_workspace_adoption.subprocess.run") as run:
+                with self.assertRaisesRegex(PermissionError, "raw subprocess execution is blocked"):
+                    GraphWorkspaceCoordinator(self.repo, workspace_root=workspace_root)
+            run.assert_not_called()
+        self.assertFalse(workspace_root.exists())
 
     def test_worker_gets_separate_worktree_and_source_is_unchanged(self):
         workspace = self.coordinator.create_worker("worker-a", ["src/feature.py"])

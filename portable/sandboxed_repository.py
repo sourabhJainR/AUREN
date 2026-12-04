@@ -1,4 +1,4 @@
-"""Sandboxed repository execution for bounded engineering episodes."""
+"""Copy-based repository validation helper; not an OS security sandbox."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -9,6 +9,8 @@ import shutil
 import subprocess
 import tempfile
 from typing import Sequence
+
+from .canonical_execution_plan import enforce_execution_plan_subprocess
 
 
 @dataclass(frozen=True)
@@ -48,10 +50,11 @@ class RepositoryExecutionResult:
 
 
 class SandboxedRepository:
-    """Execute explicitly allow-listed commands in an isolated workspace.
+    """Run bounded commands against a disposable copy outside governed plans.
 
-    This class never mutates the source repository. The caller must provide a
-    source directory and explicit commands; shell=True is deliberately absent.
+    The temporary copy protects the source checkout from ordinary test edits, but
+    it does not confine child processes or network access. Canonical-plan tasks
+    therefore fail closed until a separately verified OS sandbox is integrated.
     """
 
     def __init__(
@@ -88,6 +91,7 @@ class SandboxedRepository:
         *,
         timeout_seconds: int | None = None,
     ) -> RepositoryExecutionResult:
+        enforce_execution_plan_subprocess()
         if not commands:
             raise ValueError("at least one command is required")
 
@@ -132,7 +136,8 @@ class SandboxedRepository:
         max_files: int = 32,
         max_file_chars: int = 200_000,
     ) -> RepositoryExecutionResult:
-        """Apply a bounded proposed patch only inside an isolated workspace."""
+        """Apply a bounded proposed patch only inside a disposable workspace."""
+        enforce_execution_plan_subprocess()
         if not files:
             raise ValueError("patch must contain at least one file")
         if len(files) > max_files:
@@ -195,6 +200,7 @@ class SandboxedRepository:
         spec: CommandSpec,
         override_timeout: int | None,
     ) -> CommandEvidence:
+        enforce_execution_plan_subprocess()
         import time
         start = time.monotonic()
         try:

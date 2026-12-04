@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Iterable
 
-
+from .canonical_execution_plan import enforce_execution_plan_subprocess
 from .vibe_coding_host import IsolatedGitWorktree
 
 
@@ -30,6 +30,9 @@ _WORKER_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$")
 
 
 def _git(root: Path, *args: str, input_bytes: bytes | None = None) -> bytes:
+    # Worktree, patch, and adoption operations are not yet bound to the
+    # canonical plan's repository/path contract. Deny this adapter in plan scope.
+    enforce_execution_plan_subprocess()
     result = subprocess.run(
         ["git", "-C", str(root), *args],
         input=input_bytes, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
