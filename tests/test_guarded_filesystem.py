@@ -170,5 +170,26 @@ class GuardedFilesystemTests(unittest.TestCase):
 
 
 
+
+class GuardedFilesystemLineEndingTests(unittest.TestCase):
+    def test_write_workspace_text_normalizes_crlf_and_preserves_existing_crlf_and_utf8_bom(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "workspace"
+            root.mkdir()
+            (root / "windows.txt").write_bytes(b"\xef\xbb\xbffirst\r\nsecond\r\n")
+            write_workspace_text(root, "windows.txt", "first\r\nupdated\rthird\n")
+            self.assertEqual(
+                read_workspace_bytes(root, "windows.txt"),
+                b"\xef\xbb\xbffirst\r\nupdated\r\nthird\r\n",
+            )
+
+    def test_write_workspace_text_uses_lf_for_new_files_and_normalizes_windows_paths(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "workspace"
+            root.mkdir()
+            write_workspace_text(root, "folder\\new.txt", "one\r\ntwo\rthree")
+            self.assertEqual(read_workspace_bytes(root, "folder/new.txt"), b"one\ntwo\nthree")
+
+
 if __name__ == "__main__":
     unittest.main()

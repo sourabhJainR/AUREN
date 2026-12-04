@@ -159,13 +159,27 @@ def read_workspace_bytes(root: str | Path, relative_path: str | Path) -> bytes:
 def write_workspace_text(root: str | Path, relative_path: str | Path, content: str) -> Path:
     if not isinstance(content, str):
         raise TypeError("workspace text content must be a string")
-    with open_workspace_file(root, relative_path, "w", create_parents=True) as stream:
-        stream.write(content)
+    # Normalize incoming tool text to LF, then preserve a file's existing
+    # uniform CRLF convention and UTF-8 BOM when rewriting that file.
+    normalized = content.replace("\r\n", "\n").replace("\r", "\n")
+    workspace = Path(root).expanduser().resolve(strict=True)
+    target = resolve_workspace_path(workspace, relative_path)
+    if target.exists():
+        previous = read_workspace_bytes(workspace, relative_path)
+        has_bom = previous.startswith(b"\xef\xbb\xbf")
+        body = previous[3:] if has_bom else previous
+        crlf_count = body.count(b"\r\n")
+        lf_count = body.count(b"\n")
+        if crlf_count and crlf_count == lf_count:
+            normalized = normalized.replace("\n", "\r\n")
+        if has_bom and not normalized.startswith("\ufeff"):
+            normalized = "\ufeff" + normalized
+    with open_workspace_file(root, relative_path, "wb", create_parents=True) as stream:
+        stream.write(normalized.encode("utf-8"))
         stream.flush()
         if hasattr(stream, "fileno"):
             os.fsync(stream.fileno())
-    workspace = Path(root).expanduser().resolve(strict=True)
-    return workspace.joinpath(*_relative_parts(relative_path))
+    return target
 
 
 __all__ = [

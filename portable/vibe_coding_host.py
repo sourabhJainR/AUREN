@@ -128,7 +128,7 @@ def build_engineering_design_contract(intent: str, project_root: str | Path, con
         "threat_model": "Protect secrets, repository integrity, tool authority and deployment credentials against prompt injection and untrusted tool output.",
         "authorization": "Only explicit operator configuration grants tool access; model output and adapter scores never grant approval.",
         "least_privilege": "Pass only allowlisted environment variables and stage-scoped context; keep writes inside the isolated worktree.",
-        "tool_permissions": "Use no shell interpolation; restrict agent writes to the Codex workspace-write sandbox and keep deployment tools separately authorized.",
+        "tool_permissions": "Use no shell interpolation; route writes only through an explicitly configured provider adapter with isolated-worktree capability and keep deployment tools separately authorized.",
         "input_validation": "Validate config schema, paths, stage outputs, source locators and tool receipts before accepting them.",
         "secrets": "Never place credentials in prompts, reports, checkpoints or learning receipts; redact secret-like fields from tool context and output.",
         "privacy": "Persist receipts with private file permissions and avoid recording full source files or credential values.",
@@ -555,33 +555,85 @@ class JournaledToolAdapter:
         return dict(_safe_payload(dict(result)))
 
 
+
+def _normalize_provider_text(value: Any) -> Any:
+    """Normalize text line endings recursively without altering path separators."""
+    if isinstance(value, str):
+        return value.replace("\r\n", "\n").replace("\r", "\n")
+    if isinstance(value, Mapping):
+        return {key: _normalize_provider_text(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_normalize_provider_text(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_normalize_provider_text(item) for item in value)
+    return value
+
 class ProviderCliAgent:
     """Invoke an installed Claude/Codex CLI with bounded output and no shell."""
 
     def __init__(
         self, *, provider: str | None = None, allow_workspace_writes: bool = False,
         timeout_seconds: int = 180, env_allowlist: Sequence[str] = (),
+        provider_fabric: Any | None = None,
     ) -> None:
         if type(allow_workspace_writes) is not bool:
             raise ValueError("allow_workspace_writes must be a boolean")
         if not 5 <= timeout_seconds <= 1800:
             raise ValueError("agent timeout must be between 5 and 1800 seconds")
-        if provider is not None and provider not in {"codex", "claude"}:
-            raise AdapterUnavailable(
-                f"unsupported Vibe Coding CLI adapter: {provider}; supported adapters are codex and claude"
-            )
-        self.fabric = ProviderFabric()
+        self.fabric = provider_fabric or ProviderFabric()
         discovered = self.fabric.discover()
-        preferred = (provider,) if provider else ("codex", "claude")
-        self.provider = next((name for name in preferred if name in discovered and discovered[name].command), "")
+        if provider is not None:
+            preferred = (provider,)
+        elif allow_workspace_writes:
+            accepted_writers = tuple(
+                name for name, item in sorted(discovered.items())
+                if item.supports("workspace_write") and item.supports("isolated_worktree")
+                and item.authenticated is True
+            )
+            preferred = tuple(
+                name for name in ("codex", *accepted_writers)
+                if name in discovered and discovered[name].authenticated is not False
+            )
+        else:
+            preferred = tuple(
+                name for name in ("codex", "claude", *sorted(discovered))
+                if name in discovered and discovered[name].authenticated is not False
+            )
+        self.provider = next((name for name in dict.fromkeys(preferred) if name in discovered and discovered[name].command), "")
         if not self.provider:
-            raise AdapterUnavailable("no supported local agent CLI discovered; install/configure codex or claude")
+            raise AdapterUnavailable(
+                "no configured local agent CLI was discovered; install a supported CLI or add "
+                "~/.auren/providers/<provider>.json with an explicit command and invocation contract"
+            )
         self.capability = discovered[self.provider]
+        if getattr(self.capability, "authenticated", None) is False:
+            raise AdapterUnavailable(
+                f"{self.provider} CLI is not authenticated; sign in with that provider's documented login command and rerun auren doctor"
+            )
         self.allow_workspace_writes = allow_workspace_writes
         self.timeout_seconds = timeout_seconds
         self.env_allowlist = tuple(env_allowlist)
         if allow_workspace_writes and self.provider != "codex":
-            raise AdapterUnavailable("workspace writes require the Codex CLI workspace-write sandbox; other providers are read-only here")
+            if getattr(self.capability, "authenticated", None) is not True:
+                raise AdapterUnavailable(
+                    f"{self.provider} CLI authentication is not verified; configure auth_probe_args or declare auth_required=false for a local no-auth host"
+                )
+            execution = self.capability.execution
+            write_args = execution.get("write_args") if isinstance(execution, Mapping) else None
+            if not (
+                self.capability.supports("workspace_write")
+                and self.capability.supports("isolated_worktree")
+                and self.capability.supports("os_sandbox")
+                and isinstance(write_args, list) and bool(write_args)
+                and all(isinstance(item, str) for item in write_args)
+                and isinstance(execution.get("read_args"), list)
+                and bool(execution.get("read_args"))
+                and execution.get("prompt_transport", "stdin") in {"stdin", "argument"}
+            ):
+                raise AdapterUnavailable(
+                    f"{self.provider} is not configured with a verified workspace-write invocation; "
+                    "configure workspace_write + isolated_worktree + os_sandbox capabilities and a bounded write_args contract"
+                )
 
     def __call__(self, request: Mapping[str, Any]) -> Mapping[str, Any]:
         stage = VibeStage(str(request.get("stage", "")))
@@ -621,7 +673,10 @@ class ProviderCliAgent:
                 "Only modify files beneath workspace_root, and only during the development stage.",
             ],
         }
+        prompt_payload = _normalize_provider_text(prompt_payload)
         prompt = json.dumps(prompt_payload, ensure_ascii=False, sort_keys=True)
+        if len(prompt.encode("utf-8")) > 256_000:
+            raise AdapterUnavailable("agent prompt exceeds the configured 256 KiB input budget")
         if self.provider == "codex":
             sandbox = "workspace-write" if mutating else "read-only"
             argv = [
@@ -629,13 +684,46 @@ class ProviderCliAgent:
                 "--ask-for-approval", "never", "-",
             ]
             completed = _run(argv, cwd=root, timeout=self.timeout_seconds, env=_safe_env(self.env_allowlist), input_text=prompt)
-        else:
+        elif self.provider == "claude" and not self.capability.supports("workspace_write"):
             argv = [
                 self.capability.command or "claude", "-p", "--output-format", "json",
                 "--permission-mode", "plan", "--tools", "Read,Grep,Glob",
                 prompt,
             ]
             completed = _run(argv, cwd=root, timeout=self.timeout_seconds, env=_safe_env(self.env_allowlist))
+        else:
+            execution = self.capability.execution
+            template = execution.get("write_args" if mutating else "read_args")
+            if not isinstance(template, list) or not template or any(
+                not isinstance(item, str) or len(item) > 512 for item in template
+            ):
+                raise AdapterUnavailable(f"{self.provider} invocation arguments are not configured for this stage")
+            transport = execution.get("prompt_transport", "stdin")
+            if transport == "stdin":
+                if any("{prompt}" in item for item in template):
+                    raise AdapterUnavailable("stdin prompt transport cannot interpolate prompt text into argv")
+                input_text = prompt
+            elif transport == "argument":
+                if sum(item.count("{prompt}") for item in template) != 1:
+                    raise AdapterUnavailable("argument prompt transport requires exactly one {prompt} placeholder")
+                input_text = None
+            else:
+                raise AdapterUnavailable("provider prompt_transport must be stdin or argument")
+            argv = [self.capability.command or self.provider]
+            if transport == "argument" and len(prompt.encode("utf-8")) > 16_000:
+                raise AdapterUnavailable("argument-based provider prompts are limited to 16 KiB; use stdin transport")
+            for item in template:
+                unresolved = item.replace("{workspace}", "").replace("{prompt}", "")
+                if "{" in unresolved or "}" in unresolved:
+                    raise AdapterUnavailable("provider invocation contains an unsupported placeholder")
+                item = item.replace("{workspace}", str(root))
+                if "{prompt}" in item:
+                    item = item.replace("{prompt}", prompt)
+                argv.append(item)
+            completed = _run(
+                argv, cwd=root, timeout=self.timeout_seconds,
+                env=_safe_env(self.env_allowlist), input_text=input_text,
+            )
         output = (completed.stdout or "")[-1_000_000:]
         if completed.returncode != 0:
             raise RuntimeError(f"{self.provider} CLI failed with exit code {completed.returncode}: {(completed.stderr or '')[-2000:]}")
@@ -2446,9 +2534,9 @@ class IsolatedGitWorktree:
         top = _run(("git", "-C", str(self.project_root), "rev-parse", "--show-toplevel"), cwd=self.project_root, timeout=10)
         if top.returncode or Path(top.stdout.strip()).resolve() != self.project_root:
             raise ValueError("project_root must be the top-level Git checkout")
-        status = _run(("git", "-C", str(self.project_root), "status", "--porcelain", "--untracked-files=all"), cwd=self.project_root, timeout=10)
-        if status.returncode or status.stdout.strip():
-            raise PermissionError("source checkout must be clean before creating an isolated worktree")
+        # Worktrees are created from the immutable committed HEAD. Local edits,
+        # ignored files and untracked operator configuration stay in the source
+        # checkout and are never staged, copied, or overwritten by this workflow.
         head = _run(("git", "-C", str(self.project_root), "rev-parse", "--verify", "HEAD^{commit}"), cwd=self.project_root, timeout=10)
         if head.returncode:
             raise RuntimeError("unable to resolve source checkout HEAD")
@@ -2747,14 +2835,12 @@ def inspect_vibe_host_readiness(config: VibeHostConfig, *, provider_fabric: Any 
     MCP server, or claim live provider conformance.
     """
     issues: list[str] = []
+    warnings: list[str] = []
     tool_status: dict[str, str] = {}
     tools = config.mcp_tools if isinstance(config.mcp_tools, Mapping) else {}
 
     if config.allow_workspace_writes is not True:
         issues.append("isolated_worktree_writes_not_enabled")
-    if config.provider != "codex":
-        issues.append("unsupported_workspace_writer_cli")
-
     try:
         discovered = (provider_fabric or ProviderFabric()).discover()
     except Exception:
@@ -2764,6 +2850,26 @@ def inspect_vibe_host_readiness(config: VibeHostConfig, *, provider_fabric: Any 
     writer = discovered.get(config.provider) if isinstance(config.provider, str) else None
     if writer is None or not getattr(writer, "command", None):
         issues.append("provider_cli_missing")
+    elif getattr(writer, "authenticated", None) is False:
+        issues.append("provider_cli_not_authenticated")
+    elif getattr(writer, "authenticated", None) is None:
+        warnings.append("provider_cli_auth_not_verified")
+    if writer is not None and getattr(writer, "command", None) and config.allow_workspace_writes and config.provider != "codex":
+        if getattr(writer, "authenticated", None) is None:
+            issues.append("provider_cli_auth_not_verified")
+        execution = getattr(writer, "execution", {})
+        execution = execution if isinstance(execution, Mapping) else {}
+        write_args = execution.get("write_args")
+        if not (
+            callable(getattr(writer, "supports", None))
+            and writer.supports("workspace_write")
+            and writer.supports("isolated_worktree")
+            and writer.supports("os_sandbox")
+            and isinstance(write_args, list) and bool(write_args)
+            and isinstance(execution.get("read_args"), list) and bool(execution.get("read_args"))
+            and execution.get("prompt_transport", "stdin") in {"stdin", "argument"}
+        ):
+            issues.append("provider_workspace_write_capability_missing")
 
     if "web_search" not in tools:
         issues.append("web_search_tool_not_configured")
@@ -2780,12 +2886,20 @@ def inspect_vibe_host_readiness(config: VibeHostConfig, *, provider_fabric: Any 
             issues.append("independent_reviewer_not_configured")
         elif reviewer == config.provider:
             issues.append("reviewer_must_differ_from_implementation_provider")
-        elif reviewer not in {"codex", "claude"}:
-            issues.append("unsupported_reviewer_cli")
         else:
             reviewer_capability = discovered.get(reviewer)
             if reviewer_capability is None or not getattr(reviewer_capability, "command", None):
                 issues.append("reviewer_cli_missing")
+            elif getattr(reviewer_capability, "authenticated", None) is False:
+                issues.append("reviewer_cli_not_authenticated")
+            elif getattr(reviewer_capability, "authenticated", None) is None:
+                warnings.append("reviewer_cli_auth_not_verified")
+            if reviewer_capability is not None and getattr(reviewer_capability, "command", None) and reviewer not in {"codex", "claude"}:
+                if getattr(reviewer_capability, "authenticated", None) is None:
+                    issues.append("reviewer_cli_auth_not_verified")
+                reviewer_execution = getattr(reviewer_capability, "execution", {})
+                if not isinstance(reviewer_execution, Mapping) or not reviewer_execution.get("read_args"):
+                    issues.append("reviewer_invocation_not_configured")
 
     for index, argv in enumerate(config.test_commands):
         command = argv[0] if isinstance(argv, (list, tuple)) and argv else None
@@ -2838,12 +2952,45 @@ def inspect_vibe_host_readiness(config: VibeHostConfig, *, provider_fabric: Any 
 
     issues = sorted(set(issues))
     status = "ready" if not issues else ("provider_missing" if "provider_cli_missing" in issues else "blocked")
+    remediation = {
+        "isolated_worktree_writes_not_enabled": "Set allow_workspace_writes=true only after reviewing the host isolation and approval policy.",
+        "provider_discovery_failed": "Check the local provider installation and ~/.auren/providers manifests, then rerun auren doctor.",
+        "provider_cli_missing": "Install the configured writer CLI or correct its provider manifest command.",
+        "provider_workspace_write_capability_missing": "Configure a provider manifest with read_args/write_args, an OS-sandbox wrapper, and a version-matched isolated-write acceptance record.",
+        "web_search_tool_not_configured": "Configure mcp_tools.web_search with an executable MCP server and its actual tool_name.",
+        "security_tool_not_configured": "Configure mcp_tools.security with an approved security MCP server; do not disable the security policy to bypass this gate.",
+        "browser_tool_not_configured": "Configure a browser MCP tool or explicitly scope browser QA out with a documented rationale.",
+        "preview_deployment_tools_not_configured": "Configure isolated preview and deployment adapters with provider-native operation lookup.",
+        "independent_reviewer_not_configured": "Configure a distinct reviewer CLI or an independent_review MCP tool.",
+        "reviewer_must_differ_from_implementation_provider": "Select a different reviewer provider or configure a separately governed independent_review MCP tool.",
+        "reviewer_cli_missing": "Install the configured reviewer CLI or select an available distinct reviewer.",
+        "reviewer_invocation_not_configured": "Add a read_args invocation contract to the configured reviewer manifest.",
+        "provider_cli_not_authenticated": "Sign in to the configured writer CLI, then rerun auren doctor.",
+        "provider_cli_auth_not_verified": "Add a non-interactive auth_probe_args command to the provider manifest or declare auth_required=false for a local no-auth provider.",
+
+        "reviewer_cli_not_authenticated": "Sign in to the configured reviewer CLI, then rerun auren doctor.",
+        "reviewer_cli_auth_not_verified": "Add a non-interactive auth_probe_args command to the reviewer manifest or declare auth_required=false for a local no-auth provider.",
+
+    }
+    blockers = [
+        {
+            "code": issue,
+            "blocking": True,
+            "remediation": remediation.get(
+                issue.split(":")[0],
+                "Check the named command or provider operation lookup in host.json and rerun auren doctor.",
+            ),
+        }
+        for issue in issues
+    ]
     return {
         "status": status,
         "provider": config.provider,
         "reviewer_provider": config.reviewer_provider,
         "tool_commands": tool_status,
         "issues": issues,
+        "blockers": blockers,
+        "warnings": warnings,
         "reason": issues[0] if issues else None,
     }
 

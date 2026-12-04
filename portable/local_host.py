@@ -219,7 +219,10 @@ def serve_local(
     root = Path(project_root).expanduser().resolve()
     if not root.is_dir():
         raise SystemExit("AUREN project root must be an existing directory")
-    from .onboarding import OnboardingError, load_project_profile
+    from .onboarding import (
+        OnboardingError, load_project_profile,
+        record_local_mcp_endpoint, clear_local_mcp_endpoint,
+    )
     try:
         _profile_path, profile = load_project_profile(root)
     except OnboardingError as exc:
@@ -283,6 +286,7 @@ def serve_local(
     shutdown_requested = threading.Event()
     failures: list[tuple[str, BaseException]] = []
     previous_handlers = {}
+    endpoint_registered = False
 
     def request_shutdown(_signum, _frame) -> None:
         shutdown_requested.set()
@@ -390,6 +394,8 @@ def serve_local(
         ):
             detail = f": {failures[0][1]}" if failures else ""
             raise RuntimeError("local dashboard and MCP endpoints did not both become ready within 15 seconds" + detail)
+        endpoint_registered = True
+        record_local_mcp_endpoint(mcp_url, root)
         print(f"Observation console: {dashboard_url}", flush=True)
         print(f"Console health: {dashboard_health_url}", flush=True)
         print(f"MCP endpoint: {mcp_url}", flush=True)
@@ -438,6 +444,11 @@ def serve_local(
         shutdown_requested.set()
         return 0
     finally:
+        if endpoint_registered:
+            try:
+                clear_local_mcp_endpoint(os.getpid())
+            except Exception:
+                pass
         stop.set()
         if "mcp_server" in locals():
             mcp_server.should_exit = True

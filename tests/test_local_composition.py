@@ -90,6 +90,28 @@ def _service(composition, project: Path, token_path: Path, port: int):
 
 
 class LocalRuntimeCompositionTests(unittest.TestCase):
+
+    def test_vibe_host_readiness_can_be_refreshed_after_mcp_runtime_start(self):
+        from portable.local_composition import LocalRuntimeComposition
+        instance = object.__new__(LocalRuntimeComposition)
+        with tempfile.TemporaryDirectory() as temp:
+            instance.vibe_host_config_path = Path(temp) / "host.json"
+            instance.vibe_host_config_path.write_text('{"schema_version":"test"}', encoding="utf-8")
+            instance.vibe_host_config = None
+            instance.vibe_host_config_digest = ""
+            instance.vibe_host_status = {"status": "not_configured"}
+            config = SimpleNamespace(provider="writer")
+            with (
+                patch("portable.vibe_coding_host.load_host_config", return_value=config),
+                patch("portable.vibe_coding_host.inspect_vibe_host_readiness", return_value={
+                    "status": "ready", "issues": [], "blockers": [], "warnings": [],
+                }),
+            ):
+                instance._refresh_vibe_host_readiness()
+            self.assertIs(instance.vibe_host_config, config)
+            self.assertEqual(instance.vibe_host_status["status"], "ready")
+            self.assertTrue(instance.vibe_host_config_digest)
+
     def test_remote_admission_requires_explicit_project_role_and_vibe_host(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -105,6 +127,7 @@ class LocalRuntimeCompositionTests(unittest.TestCase):
                 composition.vibe_host_config_path = root / "host.json"
                 composition.vibe_host_config_digest = "a" * 64
                 composition.vibe_host_status = {"status": "ready"}
+                composition._refresh_vibe_host_readiness = lambda: None
                 principal = MCPPrincipal(
                     "remote-engineer",
                     frozenset({"auren:tasks:write"}),
@@ -636,6 +659,7 @@ os._exit(87)
                 composition.vibe_host_config_path = config_path
                 composition.vibe_host_config_digest = hashlib.sha256(config_path.read_bytes()).hexdigest()
                 composition.vibe_host_status = {"status": "ready"}
+                composition._refresh_vibe_host_readiness = lambda: None
                 principal = service.token_verifier.verify(token_path.read_text(encoding="utf-8").strip())
 
                 admitted = composition.admit_task(
@@ -666,6 +690,7 @@ os._exit(87)
                 composition.vibe_host_config_path = config_path
                 composition.vibe_host_config_digest = hashlib.sha256(config_path.read_bytes()).hexdigest()
                 composition.vibe_host_status = {"status": "ready"}
+                composition._refresh_vibe_host_readiness = lambda: None
                 principal = service.token_verifier.verify(token_path.read_text(encoding="utf-8").strip())
                 with patch.object(composition, "_local_model_candidates", return_value=["local-test-model"]):
                     admitted = composition.admit_task(

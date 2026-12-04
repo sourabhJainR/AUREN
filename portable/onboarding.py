@@ -9,8 +9,10 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
+import tempfile
 import time
 import stat
 import tomllib
@@ -395,16 +397,123 @@ def _configure_toml_client(client: dict[str, str], *, command: str, args: list[s
             "backup": str(backup) if backup.exists() else None}
 
 
+
+def _local_endpoint_path() -> Path:
+    from .identity_compat import canonical_auren_home
+    return canonical_auren_home() / "mcp" / "local-endpoint.json"
+
+
+def _validate_local_mcp_url(value: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise OnboardingError("local MCP URL must be a non-empty string")
+    parsed = urlsplit(value)
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise OnboardingError("local MCP URL contains an invalid port") from exc
+    if (
+        parsed.scheme != "http" or parsed.hostname != "127.0.0.1"
+        or port is None or not 1 <= port <= 65535 or parsed.path != "/mcp"
+        or parsed.username or parsed.password or parsed.query or parsed.fragment
+    ):
+        raise OnboardingError("local MCP URL must be an explicit http://127.0.0.1:<port>/mcp endpoint")
+    return value
+
+
+def record_local_mcp_endpoint(mcp_url: str, project_root: str | Path) -> Path:
+    """Atomically publish the active local endpoint for later auren connect calls."""
+    _validate_local_mcp_url(mcp_url)
+    path = _local_endpoint_path()
+    if path.is_symlink():
+        raise OnboardingError("local MCP endpoint record must not be a symlink")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.parent.is_symlink():
+        raise OnboardingError("local MCP endpoint directory must not be a symlink")
+    if os.name != "nt":
+        path.parent.chmod(0o700)
+    payload = {
+        "schema_version": "auren-local-endpoint-v1",
+        "url": mcp_url,
+        "pid": os.getpid(),
+        "project_root": str(Path(project_root).expanduser().resolve()),
+        "recorded_at": int(time.time()),
+    }
+    descriptor, temporary = tempfile.mkstemp(prefix=".local-endpoint-", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as stream:
+            json.dump(payload, stream, sort_keys=True)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        if os.name != "nt":
+            os.chmod(temporary, 0o600)
+        os.replace(temporary, path)
+        if os.name != "nt":
+            os.chmod(path, 0o600)
+        else:
+            from .windows_acl import enforce_private_acl
+            enforce_private_acl(path.parent, directory=True)
+            enforce_private_acl(path, directory=False)
+    finally:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+    return path
+
+
+def clear_local_mcp_endpoint(expected_pid: int) -> bool:
+    """Remove the endpoint record only when it still belongs to this host process."""
+    path = _local_endpoint_path()
+    if path.is_symlink() or not path.is_file():
+        return False
+    try:
+        payload = _safe_json(path)
+    except OnboardingError:
+        return False
+    if payload.get("pid") != expected_pid:
+        return False
+    path.unlink()
+    return True
+
+
+def resolve_local_mcp_url(explicit_url: str | None = None) -> str:
+    """Resolve an explicit, environment, or currently running local MCP endpoint."""
+    if explicit_url:
+        return _validate_local_mcp_url(explicit_url)
+    configured = os.environ.get("AUREN_LOCAL_MCP_URL")
+    if configured:
+        return _validate_local_mcp_url(configured)
+    path = _local_endpoint_path()
+    if path.is_symlink() or not path.is_file():
+        raise OnboardingError("no active local MCP endpoint is registered; run auren up or pass --url explicitly")
+    payload = _safe_json(path)
+    if payload.get("schema_version") != "auren-local-endpoint-v1":
+        raise OnboardingError("local MCP endpoint record has an unsupported schema; restart auren up")
+    pid = payload.get("pid")
+    if type(pid) is not int or pid < 1:
+        raise OnboardingError("local MCP endpoint record has an invalid process identity")
+    try:
+        os.kill(pid, 0)
+    except OSError as exc:
+        raise OnboardingError("registered local MCP host is no longer running; restart auren up") from exc
+    url = _validate_local_mcp_url(payload.get("url", ""))
+    parsed = urlsplit(url)
+    try:
+        with socket.create_connection((parsed.hostname, parsed.port), timeout=0.5):
+            pass
+    except OSError as exc:
+        raise OnboardingError("registered local MCP endpoint is not accepting connections; restart auren up") from exc
+    return url
+
+
 def configure_clients(
-    *, mcp_url: str, token_file: str | Path, apply: bool = False,
+    *, mcp_url: str | None = None, token_file: str | Path, apply: bool = False,
     clients: list[dict[str, str]] | None = None, best_effort: bool = False,
+    replace_existing: bool = False,
 ) -> dict[str, Any]:
     """Preview or apply local MCP config; isolate client failures in best-effort mode."""
-    parsed_url = urlsplit(mcp_url)
-    if (parsed_url.scheme != "http" or parsed_url.hostname != "127.0.0.1"
-        or parsed_url.port is None or parsed_url.path != "/mcp"
-        or parsed_url.username or parsed_url.password or parsed_url.query or parsed_url.fragment):
-        raise OnboardingError("local MCP URL must be an explicit http://127.0.0.1:<port>/mcp endpoint")
+    mcp_url = resolve_local_mcp_url(mcp_url)
     token = Path(token_file).expanduser()
     if token.is_symlink() or not token.is_file():
         raise OnboardingError("local MCP credential is not present; start AUREN local services first")
@@ -424,6 +533,12 @@ def configure_clients(
             previous = _get_nested(current, key).get("auren")
             if previous == server:
                 outcomes.append({"client": client["name"], "path": str(path), "status": "already_configured"})
+                continue
+            if previous is not None and not replace_existing:
+                outcomes.append({
+                    "client": client["name"], "path": str(path), "status": "conflict",
+                    "reason": f"an existing {client['name']} AUREN entry was left unchanged; pass --replace-existing to replace it",
+                })
                 continue
             preview = dict(current)
             _get_nested(preview, key)["auren"] = server
@@ -608,8 +723,13 @@ def doctor(project_root: str | Path = ".") -> dict[str, Any]:
         host_config_path = Path.home().expanduser() / ".auren" / "vibe-coding" / "host.json"
         host_config = load_host_config(host_config_path)
         report["vibe_coding_host"] = inspect_vibe_host_readiness(host_config)
-    except FileNotFoundError:
-        report["vibe_coding_host"] = {"status": "not_configured"}
+    except FileNotFoundError as exc:
+        report["vibe_coding_host"] = {
+            "status": "not_configured",
+            "issues": ["host_config_missing"],
+            "reason": str(exc),
+            "next_action": "Create ~/.auren/vibe-coding/host.json with a reviewed provider, reviewer, test commands, security MCP and isolated-worktree policy, then rerun auren doctor.",
+        }
     except Exception as exc:
         report["vibe_coding_host"] = {"status": "blocked", "reason": type(exc).__name__}
     try:
@@ -623,6 +743,16 @@ def doctor(project_root: str | Path = ".") -> dict[str, Any]:
         report["local_model"] = {
             "available": False, "provider": "ollama-compatible",
             "models": [], "status": "probe_failed", "reason": type(exc).__name__,
+        }
+    try:
+        report["local_mcp_endpoint"] = {
+            "status": "ready",
+            "url": resolve_local_mcp_url(),
+        }
+    except OnboardingError as exc:
+        report["local_mcp_endpoint"] = {
+            "status": "not_running",
+            "reason": str(exc),
         }
     report["repository"] = inspect_repository(root)
     profile_error = runtime_profile.get("profile_error")

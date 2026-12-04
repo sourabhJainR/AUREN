@@ -536,6 +536,7 @@ class DirectNetworkCallInventoryTests(unittest.TestCase):
         "portable/local_llm.py::_generate_ollama": "legacy local-LLM POST client; migration requires HTTP and HTTPS endpoint policy",
         "portable/auren_runtime.py::_download_source": "portable updater archive download; migration requires bounded streaming and explicit redirect-host chain",
         "portable/guarded_network.py::guarded_loopback_http_get": "bounded local readiness transport pinned to IPv4 loopback; rejects remote hosts and never follows redirects",
+        "portable/onboarding.py::resolve_local_mcp_url": "bounded 500ms TCP readiness probe to a URL already validated as IPv4 loopback; connection only, no payload or redirect handling, and not proof of MCP protocol health",
         "portable/network_resilience.py::probe": "bounded TCP reachability probes to deployment-configured endpoints with per-connection timeout and minimum probe interval; advisory connectivity only, never proof of remote service health or operation success",
         "scripts/pr_integration_guard.py::api_json": "CI bootstrap exception; fixed api.github.com allowlist and same-host-only redirects, not DNS-pinned",
         "scripts/verify_openshell_isolation.py::_host_can_reach": "host-side reachability precondition for an isolation probe; never treated as sandbox policy enforcement",
