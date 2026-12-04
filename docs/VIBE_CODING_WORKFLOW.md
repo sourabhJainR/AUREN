@@ -226,6 +226,7 @@ AUREN can invoke an additional CLI without adding a vendor-specific branch. Crea
   "provider": "my-agent",
   "command": "my-agent",
   "capabilities": ["agent", "structured_output", "workspace_write", "isolated_worktree"],
+  "auth_probe_args": ["auth", "status"],
   "write_acceptance": {
     "status": "passed",
     "provider_version": "my-agent 1.0.0",
@@ -239,7 +240,7 @@ AUREN can invoke an additional CLI without adding a vendor-specific branch. Crea
 }
 ```
 
-The provider command must return one JSON object matching the stage output contract. Only {workspace} is supported for stdin transport; argument transport additionally requires exactly one {prompt} placeholder. A custom writer is not enabled by discovery alone. The manifest must include a passing write_acceptance record whose provider_version exactly matches the discovered --version output and whose evidence_ref points to the operator's isolated-write acceptance report. This record is an operator attestation, not cryptographic proof; AUREN's host acceptance suite must test that writes remain inside the disposable worktree and that an attempted escape is denied. A reviewer can be any separately configured provider; reviewer identity must differ from the implementation provider unless a separately configured independent-review MCP adapter supplies the review.
+The provider command must return one JSON object matching the stage output contract. Set auth_probe_args to the provider's non-interactive sign-in status command; AUREN records an unsuccessful probe as a blocking readiness issue and reports an unconfigured probe as an unverified warning. Only {workspace} is supported for stdin transport; argument transport additionally requires exactly one {prompt} placeholder. A custom writer is not enabled by discovery alone. The manifest must include a passing write_acceptance record whose provider_version exactly matches the discovered --version output and whose evidence_ref points to the operator's isolated-write acceptance report. This record is an operator attestation, not cryptographic proof; AUREN's host acceptance suite must test that writes remain inside the disposable worktree and that an attempted escape is denied. A reviewer can be any separately configured provider; reviewer identity must differ from the implementation provider unless a separately configured independent-review MCP adapter supplies the review.
 
 ### Run against a real Git project
 
