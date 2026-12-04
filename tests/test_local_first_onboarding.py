@@ -450,3 +450,27 @@ def test_active_local_endpoint_roundtrip_uses_actual_port_and_pid(tmp_path: Path
     assert clear_local_mcp_endpoint(os.getpid()) is True
     with pytest.raises(OnboardingError, match="no active local MCP endpoint"):
         resolve_local_mcp_url()
+
+
+def test_connect_requires_explicit_replace_for_existing_json_entry(tmp_path: Path):
+    config = tmp_path / "client.json"
+    original = {
+        "mcpServers": {
+            "auren": {"command": "working-auren", "args": ["--url", "http://127.0.0.1:8766/mcp"]},
+        }
+    }
+    config.write_text(json.dumps(original), encoding="utf-8")
+    token = tmp_path / "token"
+    token.write_text("x" * 64, encoding="utf-8")
+    token.chmod(0o600)
+    result = configure_clients(
+        mcp_url="http://127.0.0.1:8765/mcp",
+        token_file=token,
+        clients=[{"name": "test-client", "path": str(config), "key": "mcpServers"}],
+        apply=True,
+        replace_existing=True,
+    )
+    assert result["clients"][0]["status"] == "configured"
+    updated = json.loads(config.read_text(encoding="utf-8"))
+    assert updated["mcpServers"]["auren"]["args"] != original["mcpServers"]["auren"]["args"]
+    assert result["clients"][0]["backup"]
