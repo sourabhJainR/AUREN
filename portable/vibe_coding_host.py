@@ -588,10 +588,17 @@ class ProviderCliAgent:
             accepted_writers = tuple(
                 name for name, item in sorted(discovered.items())
                 if item.supports("workspace_write") and item.supports("isolated_worktree")
+                and item.authenticated is not False
             )
-            preferred = ("codex", *accepted_writers)
+            preferred = tuple(
+                name for name in ("codex", *accepted_writers)
+                if name in discovered and discovered[name].authenticated is not False
+            )
         else:
-            preferred = ("codex", "claude", *sorted(discovered))
+            preferred = tuple(
+                name for name in ("codex", "claude", *sorted(discovered))
+                if name in discovered and discovered[name].authenticated is not False
+            )
         self.provider = next((name for name in dict.fromkeys(preferred) if name in discovered and discovered[name].command), "")
         if not self.provider:
             raise AdapterUnavailable(
