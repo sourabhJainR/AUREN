@@ -510,6 +510,7 @@ def resolve_local_mcp_url(explicit_url: str | None = None) -> str:
 def configure_clients(
     *, mcp_url: str | None = None, token_file: str | Path, apply: bool = False,
     clients: list[dict[str, str]] | None = None, best_effort: bool = False,
+    replace_existing: bool = False,
 ) -> dict[str, Any]:
     """Preview or apply local MCP config; isolate client failures in best-effort mode."""
     mcp_url = resolve_local_mcp_url(mcp_url)
@@ -533,10 +534,10 @@ def configure_clients(
             if previous == server:
                 outcomes.append({"client": client["name"], "path": str(path), "status": "already_configured"})
                 continue
-            if previous is not None:
+            if previous is not None and not replace_existing:
                 outcomes.append({
                     "client": client["name"], "path": str(path), "status": "conflict",
-                    "reason": f"an existing {client['name']} AUREN entry was left unchanged",
+                    "reason": f"an existing {client['name']} AUREN entry was left unchanged; pass --replace-existing to replace it",
                 })
                 continue
             preview = dict(current)
