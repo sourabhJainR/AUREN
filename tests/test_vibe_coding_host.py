@@ -2135,7 +2135,7 @@ class VibeHostReadinessTests(unittest.TestCase):
             self.assertIn("--workspace-write", argv)
             prompt = json.loads(run.call_args.kwargs["input_text"])
             self.assertEqual(prompt["intent"], "implement a feature\nwith Windows line endings")
-            self.assertEqual(prompt["workspace_root"], str(root))
+            self.assertEqual(prompt["workspace_root"], str(root.resolve()))
 
     def test_manifest_provider_without_write_contract_is_read_only(self):
         with tempfile.TemporaryDirectory() as temp:
