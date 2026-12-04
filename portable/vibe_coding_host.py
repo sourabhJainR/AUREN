@@ -555,6 +555,19 @@ class JournaledToolAdapter:
         return dict(_safe_payload(dict(result)))
 
 
+
+def _normalize_provider_text(value: Any) -> Any:
+    """Normalize text line endings recursively without altering path separators."""
+    if isinstance(value, str):
+        return value.replace("\r\n", "\n").replace("\r", "\n")
+    if isinstance(value, Mapping):
+        return {key: _normalize_provider_text(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_normalize_provider_text(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_normalize_provider_text(item) for item in value)
+    return value
+
 class ProviderCliAgent:
     """Invoke an installed Claude/Codex CLI with bounded output and no shell."""
 
@@ -644,6 +657,7 @@ class ProviderCliAgent:
                 "Only modify files beneath workspace_root, and only during the development stage.",
             ],
         }
+        prompt_payload = _normalize_provider_text(prompt_payload)
         prompt = json.dumps(prompt_payload, ensure_ascii=False, sort_keys=True)
         if len(prompt.encode("utf-8")) > 256_000:
             raise AdapterUnavailable("agent prompt exceeds the configured 256 KiB input budget")
