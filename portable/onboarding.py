@@ -407,9 +407,13 @@ def _validate_local_mcp_url(value: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise OnboardingError("local MCP URL must be a non-empty string")
     parsed = urlsplit(value)
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise OnboardingError("local MCP URL contains an invalid port") from exc
     if (
         parsed.scheme != "http" or parsed.hostname != "127.0.0.1"
-        or parsed.port is None or parsed.path != "/mcp"
+        or port is None or not 1 <= port <= 65535 or parsed.path != "/mcp"
         or parsed.username or parsed.password or parsed.query or parsed.fragment
     ):
         raise OnboardingError("local MCP URL must be an explicit http://127.0.0.1:<port>/mcp endpoint")
