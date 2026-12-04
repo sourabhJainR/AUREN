@@ -2123,14 +2123,16 @@ class VibeHostReadinessTests(unittest.TestCase):
                 )
                 result = agent({
                     "stage": "development",
-                    "intent": "implement a feature",
+                    "intent": "implement a feature\r\nwith Windows line endings",
                     "state": {"workspace_root": str(root)},
                 })
             self.assertEqual(result["status"], "passed")
             argv = run.call_args.args[0]
             self.assertEqual(argv[0], str(command))
             self.assertIn("--workspace-write", argv)
-            self.assertIsNotNone(run.call_args.kwargs["input_text"])
+            prompt = json.loads(run.call_args.kwargs["input_text"])
+            self.assertEqual(prompt["intent"], "implement a feature\nwith Windows line endings")
+            self.assertEqual(prompt["state"]["workspace_root"], str(root))
 
     def test_manifest_provider_without_write_contract_is_read_only(self):
         with tempfile.TemporaryDirectory() as temp:
