@@ -2199,9 +2199,6 @@ class VibeHostReadinessTests(unittest.TestCase):
         self.assertTrue(any(item["remediation"] for item in result["blockers"]))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
     def test_automatic_writer_selection_skips_installed_but_unauthenticated_codex(self):
         from types import SimpleNamespace
         class Fabric:
@@ -2222,3 +2219,7 @@ if __name__ == "__main__":
                 }
         agent = ProviderCliAgent(allow_workspace_writes=True, provider_fabric=Fabric())
         self.assertEqual("my-agent", agent.provider)
+
+
+if __name__ == "__main__":
+    unittest.main()
