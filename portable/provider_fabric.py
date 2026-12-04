@@ -122,8 +122,8 @@ class ProviderFabric:
                 auth_args = ["login", "status"]
             elif provider == "claude" and auth_args is None:
                 auth_args = ["auth", "status"]
-            authenticated: bool | None = None
-            auth_evidence: str | None = None
+            authenticated: bool | None = True if manifest and manifest.get("auth_required") is False else None
+            auth_evidence: str | None = "auth_not_required" if authenticated is True else None
             if command and isinstance(auth_args, list) and 1 <= len(auth_args) <= 32 and all(
                 isinstance(item, str) and item and len(item) <= 256 for item in auth_args
             ):
