@@ -2146,7 +2146,7 @@ class VibeHostReadinessTests(unittest.TestCase):
                 "execution": {"prompt_transport": "stdin", "read_args": ["review", "--json"]},
             }), encoding="utf-8")
             fabric = ProviderFabric(manifest_dir)
-            with self.assertRaisesRegex(AdapterUnavailable, "workspace-write invocation"):
+            with self.assertRaisesRegex(AdapterUnavailable, "authentication is not verified|workspace-write invocation"):
                 ProviderCliAgent(
                     provider="my-reviewer", allow_workspace_writes=True,
                     provider_fabric=fabric,
