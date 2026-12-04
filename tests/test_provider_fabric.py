@@ -91,11 +91,13 @@ def test_provider_fabric_discovers_custom_manifest_adapters(tmp_path: Path):
             "schema_version": "auren-agent-provider-v1",
             "provider": "my-agent",
             "command": str(command),
-            "capabilities": ["agent", "workspace_write", "isolated_worktree"],
+            "capabilities": ["agent", "workspace_write", "isolated_worktree", "os_sandbox"],
             "write_acceptance": {
                 "status": "passed",
                 "provider_version": provider_version,
                 "evidence_ref": "acceptance://my-agent/fixture",
+                "isolation": "os_sandbox",
+                "escape_attempts_denied": True,
             },
             "execution": {
                 "prompt_transport": "stdin",
@@ -128,7 +130,7 @@ def test_provider_fabric_does_not_grant_custom_write_without_versioned_acceptanc
             "schema_version": "auren-agent-provider-v1",
             "provider": "my-agent",
             "command": str(command),
-            "capabilities": ["agent", "workspace_write", "isolated_worktree"],
+            "capabilities": ["agent", "workspace_write", "isolated_worktree", "os_sandbox"],
             "execution": {"read_args": ["run"], "write_args": ["run", "--write"]},
         }),
         encoding="utf-8",
