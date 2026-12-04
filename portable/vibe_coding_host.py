@@ -588,7 +588,7 @@ class ProviderCliAgent:
             accepted_writers = tuple(
                 name for name, item in sorted(discovered.items())
                 if item.supports("workspace_write") and item.supports("isolated_worktree")
-                and item.authenticated is not False
+                and item.authenticated is True
             )
             preferred = tuple(
                 name for name in ("codex", *accepted_writers)
@@ -614,6 +614,10 @@ class ProviderCliAgent:
         self.timeout_seconds = timeout_seconds
         self.env_allowlist = tuple(env_allowlist)
         if allow_workspace_writes and self.provider != "codex":
+            if getattr(self.capability, "authenticated", None) is not True:
+                raise AdapterUnavailable(
+                    f"{self.provider} CLI authentication is not verified; configure auth_probe_args or declare auth_required=false for a local no-auth host"
+                )
             execution = self.capability.execution
             write_args = execution.get("write_args") if isinstance(execution, Mapping) else None
             if not (
@@ -2861,6 +2865,8 @@ def inspect_vibe_host_readiness(config: VibeHostConfig, *, provider_fabric: Any 
             elif getattr(reviewer_capability, "authenticated", None) is None:
                 warnings.append("reviewer_cli_auth_not_verified")
             if reviewer_capability is not None and getattr(reviewer_capability, "command", None) and reviewer not in {"codex", "claude"}:
+                if getattr(reviewer_capability, "authenticated", None) is None:
+                    issues.append("reviewer_cli_auth_not_verified")
                 reviewer_execution = getattr(reviewer_capability, "execution", {})
                 if not isinstance(reviewer_execution, Mapping) or not reviewer_execution.get("read_args"):
                     issues.append("reviewer_invocation_not_configured")
@@ -2930,7 +2936,11 @@ def inspect_vibe_host_readiness(config: VibeHostConfig, *, provider_fabric: Any 
         "reviewer_cli_missing": "Install the configured reviewer CLI or select an available distinct reviewer.",
         "reviewer_invocation_not_configured": "Add a read_args invocation contract to the configured reviewer manifest.",
         "provider_cli_not_authenticated": "Sign in to the configured writer CLI, then rerun auren doctor.",
+        "provider_cli_auth_not_verified": "Add a non-interactive auth_probe_args command to the provider manifest or declare auth_required=false for a local no-auth provider.",
+
         "reviewer_cli_not_authenticated": "Sign in to the configured reviewer CLI, then rerun auren doctor.",
+        "reviewer_cli_auth_not_verified": "Add a non-interactive auth_probe_args command to the reviewer manifest or declare auth_required=false for a local no-auth provider.",
+
     }
     blockers = [
         {
