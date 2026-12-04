@@ -92,6 +92,7 @@ def test_provider_fabric_discovers_custom_manifest_adapters(tmp_path: Path):
             "provider": "my-agent",
             "command": str(command),
             "capabilities": ["agent", "workspace_write", "isolated_worktree", "os_sandbox"],
+            "auth_probe_args": ["--version"],
             "write_acceptance": {
                 "status": "passed",
                 "provider_version": provider_version,
@@ -131,6 +132,7 @@ def test_provider_fabric_does_not_grant_custom_write_without_versioned_acceptanc
             "provider": "my-agent",
             "command": str(command),
             "capabilities": ["agent", "workspace_write", "isolated_worktree", "os_sandbox"],
+            "auth_probe_args": ["--version"],
             "execution": {"read_args": ["run"], "write_args": ["run", "--write"]},
         }),
         encoding="utf-8",
