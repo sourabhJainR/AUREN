@@ -209,6 +209,10 @@ Before a local coding task is admitted, `auren doctor` and the local runtime use
 
 For every consequential stage, declare provider capabilities only when the configured host provider really supports them. The top-level `provider_capabilities` object accepts `development`, `preview_deployment`, and `production_deploy`; each declaration must explicitly set `supports_provider_idempotency` and `lookup_not_found_is_authoritative` to booleans. The matching `repository`, `deployment`, or `release` MCP tool must configure an `operation_lookup` command that queries the same provider operation namespace. Do not set either capability to true based on AUREN's local ledger alone. If repository-write recovery is not configured, the development stage blocks before invoking the agent or repository tool. Missing, pending, malformed, or ambiguous lookup results never authorize redispatch.
 
+
+
+The security prerequisite is satisfied by an executable, operator-configured MCP server under host.json's mcp_tools.security entry. The entry must contain an argv array and the server's real tool_name. That tool must run the repository/dependency/secret checks required by the project's policy and return structured findings plus evidence; a command being installed is only a readiness prerequisite, not proof that a security scan passed. Keep security_tool_required=true when policy requires this gate.
+
 The paths and tool names above are schema placeholders, not installed integrations. Replace them with real local MCP servers. If the project has a browser UI, configure `browser_qa_required=true`, `preview_deployment_required=true`, and actual `browser`, `deployment`, and `preview` MCP tools. Preview receipts must identify a non-production environment, return an HTTPS or loopback URL, and report `health_status="passed"`. The research adapter extracts source locators from the configured search tool and refuses to pass with fewer than two distinct public HTTPS sources. A separate `independent_review` MCP tool can be used instead of a reviewer CLI; otherwise configure a reviewer provider different from the implementation provider.
 
 
