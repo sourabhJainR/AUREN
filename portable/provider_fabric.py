@@ -120,9 +120,11 @@ class ProviderFabric:
             auth_args = manifest.get("auth_probe_args") if isinstance(manifest, Mapping) else None
             if provider == "codex" and auth_args is None:
                 auth_args = ["login", "status"]
+            elif provider == "claude" and auth_args is None:
+                auth_args = ["auth", "status"]
             authenticated: bool | None = None
             auth_evidence: str | None = None
-            if command and isinstance(auth_args, list) and auth_args and all(
+            if command and isinstance(auth_args, list) and 1 <= len(auth_args) <= 32 and all(
                 isinstance(item, str) and item and len(item) <= 256 for item in auth_args
             ):
                 try:
