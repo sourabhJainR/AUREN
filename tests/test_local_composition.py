@@ -127,6 +127,7 @@ class LocalRuntimeCompositionTests(unittest.TestCase):
                 composition.vibe_host_config_path = root / "host.json"
                 composition.vibe_host_config_digest = "a" * 64
                 composition.vibe_host_status = {"status": "ready"}
+                composition._refresh_vibe_host_readiness = lambda: None
                 principal = MCPPrincipal(
                     "remote-engineer",
                     frozenset({"auren:tasks:write"}),
