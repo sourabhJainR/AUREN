@@ -800,6 +800,45 @@ class LocalRuntimeComposition:
                 continue
         return False
 
+
+    def _refresh_vibe_host_readiness(self) -> None:
+        """Re-read host configuration and run the full preflight for each new submit."""
+        from .vibe_coding_host import inspect_vibe_host_readiness, load_host_config
+        self.vibe_host_config = None
+        self.vibe_host_config_digest = ""
+        try:
+            config = load_host_config(self.vibe_host_config_path)
+            readiness = inspect_vibe_host_readiness(config)
+            if readiness.get("status") == "ready":
+                digest = hashlib.sha256(self.vibe_host_config_path.read_bytes()).hexdigest()
+                self.vibe_host_config = config
+                self.vibe_host_config_digest = digest
+                self.vibe_host_status = {**readiness, "config_digest": digest}
+            else:
+                self.vibe_host_status = readiness
+        except FileNotFoundError as exc:
+            self.vibe_host_status = {
+                "status": "not_configured",
+                "issues": ["host_config_missing"],
+                "blockers": [{
+                    "code": "host_config_missing",
+                    "blocking": True,
+                    "remediation": "Create ~/.auren/vibe-coding/host.json with a reviewed provider, reviewer, test commands, security MCP and isolated-worktree policy, then rerun auren doctor.",
+                }],
+                "reason": str(exc),
+            }
+        except Exception as exc:
+            self.vibe_host_status = {
+                "status": "blocked",
+                "issues": ["host_config_invalid"],
+                "blockers": [{
+                    "code": "host_config_invalid",
+                    "blocking": True,
+                    "remediation": f"Repair the local Vibe Coding host configuration: {exc}",
+                }],
+                "reason": str(exc),
+            }
+
     def admit_task(
         self, principal: Any, task: str, context: Mapping[str, Any], event_id: str,
     ) -> Mapping[str, Any]:
@@ -856,6 +895,10 @@ class LocalRuntimeComposition:
                 "_auren_local_execution_mode": existing_context.get("_auren_local_execution_mode", "auto"),
             }
 
+        # Readiness is deliberately re-evaluated at submit time, not only when
+        # the long-lived MCP process started. This catches changed host.json,
+        # missing credentials, provider sign-out and stale endpoint/tool config.
+        self._refresh_vibe_host_readiness()
         remote_policy_digest = _remote_policy_digest()
         vibe_ready = self.vibe_host_config is not None and self.vibe_host_status.get("status") == "ready"
         if requested_mode == "coding" and not vibe_ready:
