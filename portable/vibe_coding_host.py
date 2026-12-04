@@ -1724,8 +1724,11 @@ class MCPStdioToolAdapter:
             if plan is not None or preflight is not None:
                 from .repository_execution_preflight import validate_tool_arguments
                 cursor = None
+                seen_cursors: set[str] = set()
+                seen_tool_names: set[str] = set()
                 discovered_schema = None
-                for _page in range(8):
+                discovered_tool_count = 0
+                for page_index in range(8):
                     list_request = {
                         "jsonrpc": "2.0", "id": call_id, "method": "tools/list",
                         "params": ({"cursor": cursor} if cursor else {}),
@@ -1737,15 +1740,39 @@ class MCPStdioToolAdapter:
                     tools = listing.get("tools")
                     if not isinstance(tools, list):
                         raise AdapterUnavailable("MCP tools/list returned no tool inventory")
-                    matches = [tool for tool in tools if isinstance(tool, Mapping) and tool.get("name") == self.tool_name]
-                    if len(matches) > 1:
-                        raise AdapterUnavailable("MCP tools/list returned duplicate tool names")
-                    if matches:
-                        discovered_schema = matches[0].get("inputSchema")
+                    if len(tools) > 128:
+                        raise AdapterUnavailable("MCP tools/list exceeded the per-page tool limit")
+                    for tool in tools:
+                        if not isinstance(tool, Mapping):
+                            raise AdapterUnavailable("MCP tools/list contained an invalid tool entry")
+                        name = tool.get("name")
+                        if (
+                            not isinstance(name, str) or not name or len(name) > 128
+                            or not name.isprintable()
+                        ):
+                            raise AdapterUnavailable("MCP tools/list contained an invalid tool name")
+                        if name in seen_tool_names:
+                            raise AdapterUnavailable("MCP tools/list contained duplicate tool names across pages")
+                        seen_tool_names.add(name)
+                        discovered_tool_count += 1
+                        if discovered_tool_count > 512:
+                            raise AdapterUnavailable("MCP tools/list exceeded the bounded tool inventory")
+                        if name == self.tool_name:
+                            discovered_schema = tool.get("inputSchema")
+                    next_cursor = listing.get("nextCursor")
+                    if next_cursor is None:
                         break
-                    cursor = listing.get("nextCursor")
-                    if not cursor:
-                        break
+                    if (
+                        not isinstance(next_cursor, str) or not next_cursor
+                        or len(next_cursor) > 1024 or not next_cursor.isprintable()
+                    ):
+                        raise AdapterUnavailable("MCP tools/list returned an invalid pagination cursor")
+                    if next_cursor in seen_cursors:
+                        raise AdapterUnavailable("MCP tools/list repeated a pagination cursor")
+                    seen_cursors.add(next_cursor)
+                    if page_index == 7:
+                        raise AdapterUnavailable("MCP tools/list exceeded the pagination page limit")
+                    cursor = next_cursor
                 if not isinstance(discovered_schema, Mapping):
                     raise AdapterUnavailable("MCP tools/list did not return the configured tool schema")
                 if expected_schema is not None and _digest(discovered_schema) != _digest(expected_schema):
