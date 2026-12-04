@@ -1022,11 +1022,23 @@ class AurenMCPService:
                 "accepted" if trigger_status in {"pending", "claimed"}
                 else summary.get("status", trigger_status)
             )
+            admitted_mode = host_context.get("_auren_local_execution_mode", execution_mode)
+            execution_started = trigger_status in {
+                "running", "awaiting_approval", "reviewing", "verifying", "completed",
+            }
             return {
-                "task_id": receipt.trigger_id, "status": reported_status,
-                "trigger_status": trigger_status, "accepted_at": receipt.accepted_at,
+                "task_id": receipt.trigger_id,
+                "status": reported_status,
+                "trigger_status": trigger_status,
+                "execution_mode": admitted_mode,
+                "execution_started": execution_started,
+                "accepted_at": receipt.accepted_at,
                 "completion_verified": bool(summary.get("completion_verified", False)),
                 "cancellation_requested": bool(summary.get("cancellation_requested", False)),
+                "message": (
+                    f"Task accepted for {admitted_mode} execution; "
+                    "acceptance does not mean execution or completion is verified."
+                ),
             }
         if name == "auren.list_tasks":
             self._require(principal, _SCOPE_READ)
