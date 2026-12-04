@@ -2146,7 +2146,7 @@ if __name__ == "__main__":
         config.reviewer_provider = "my-reviewer"
         providers = {
             "my-agent": CapableProvider(
-                "/fake/my-agent", ("workspace_write", "isolated_worktree"),
+                "/fake/my-agent", ("workspace_write", "isolated_worktree", "os_sandbox"),
                 {"read_args": ["read"], "write_args": ["write"], "prompt_transport": "stdin"},
             ),
             "my-reviewer": CapableProvider("/fake/my-reviewer", ("agent",)),

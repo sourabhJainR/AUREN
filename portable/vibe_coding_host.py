@@ -603,7 +603,7 @@ class ProviderCliAgent:
             ):
                 raise AdapterUnavailable(
                     f"{self.provider} is not configured with a verified workspace-write invocation; "
-                    "configure workspace_write + isolated_worktree capabilities and a bounded write_args contract"
+                    "configure workspace_write + isolated_worktree + os_sandbox capabilities and a bounded write_args contract"
                 )
 
     def __call__(self, request: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -2882,7 +2882,7 @@ def inspect_vibe_host_readiness(config: VibeHostConfig, *, provider_fabric: Any 
         "isolated_worktree_writes_not_enabled": "Set allow_workspace_writes=true only after reviewing the host isolation and approval policy.",
         "provider_discovery_failed": "Check the local provider installation and ~/.auren/providers manifests, then rerun auren doctor.",
         "provider_cli_missing": "Install the configured writer CLI or correct its provider manifest command.",
-        "provider_workspace_write_capability_missing": "Configure a provider manifest with read_args/write_args and a version-matched isolated-write acceptance record.",
+        "provider_workspace_write_capability_missing": "Configure a provider manifest with read_args/write_args, an OS-sandbox wrapper, and a version-matched isolated-write acceptance record.",
         "web_search_tool_not_configured": "Configure mcp_tools.web_search with an executable MCP server and its actual tool_name.",
         "security_tool_not_configured": "Configure mcp_tools.security with an approved security MCP server; do not disable the security policy to bypass this gate.",
         "browser_tool_not_configured": "Configure a browser MCP tool or explicitly scope browser QA out with a documented rationale.",
