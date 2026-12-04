@@ -394,8 +394,8 @@ def serve_local(
         ):
             detail = f": {failures[0][1]}" if failures else ""
             raise RuntimeError("local dashboard and MCP endpoints did not both become ready within 15 seconds" + detail)
-        record_local_mcp_endpoint(mcp_url, root)
         endpoint_registered = True
+        record_local_mcp_endpoint(mcp_url, root)
         print(f"Observation console: {dashboard_url}", flush=True)
         print(f"Console health: {dashboard_health_url}", flush=True)
         print(f"MCP endpoint: {mcp_url}", flush=True)
