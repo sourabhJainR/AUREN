@@ -1021,7 +1021,7 @@ def _run_onboarding(command: str, args: list[str]) -> int:
             print(f"auren doctor failed: {exc}", file=sys.stderr)
             return 2
     parser = argparse.ArgumentParser(description="Preview or configure supported local MCP clients.")
-    parser.add_argument("--url", default="http://127.0.0.1:8765/mcp")
+    parser.add_argument("--url", default=None, help="Explicit loopback MCP URL; defaults to the active auren up endpoint.")
     parser.add_argument("--token-file", default=str(Path.home() / ".auren" / "mcp" / "local-operator.token"))
     parser.add_argument("--apply", action="store_true", help="Back up and write the AUREN MCP entry.")
     options = parser.parse_args(args)
