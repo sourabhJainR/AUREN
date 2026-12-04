@@ -11,6 +11,9 @@ import pytest
 from portable.onboarding import (
     OnboardingError,
     configure_clients,
+    record_local_mcp_endpoint,
+    resolve_local_mcp_url,
+    clear_local_mcp_endpoint,
     initialize_repository,
     inspect_repository,
     doctor,
@@ -80,7 +83,6 @@ def test_connect_preview_and_apply_preserve_other_mcp_entries(tmp_path: Path):
         "theme": "dark",
         "mcpServers": {
             "existing": {"command": "existing-client", "args": ["keep"]},
-            "auren": {"command": "old-auren"},
         },
     }
     config.write_text(json.dumps(original, indent=2), encoding="utf-8")
