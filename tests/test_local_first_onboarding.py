@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import tomllib
+from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
@@ -413,3 +414,37 @@ def test_missing_configured_coding_host_is_reported_as_setup_required():
     assert "CLI is missing" in host["detail"]
     assert "Install the configured coding host CLI" in host["next_action"]
     assert readiness["status"] == "setup_required"
+
+
+def test_connect_apply_preserves_existing_auren_entry(tmp_path: Path):
+    config = tmp_path / "client.json"
+    original = {
+        "mcpServers": {
+            "auren": {"command": "working-auren", "args": ["--url", "http://127.0.0.1:8766/mcp"]},
+            "other": {"command": "other", "args": []},
+        }
+    }
+    config.write_text(json.dumps(original), encoding="utf-8")
+    token = tmp_path / "token"
+    token.write_text("x" * 64, encoding="utf-8")
+    token.chmod(0o600)
+    result = configure_clients(
+        mcp_url="http://127.0.0.1:8765/mcp",
+        token_file=token,
+        clients=[{"name": "test-client", "path": str(config), "key": "mcpServers"}],
+        apply=True,
+    )
+    assert result["clients"][0]["status"] == "conflict"
+    assert json.loads(config.read_text(encoding="utf-8")) == original
+
+
+def test_active_local_endpoint_roundtrip_uses_actual_port_and_pid(tmp_path: Path, monkeypatch):
+    from portable import identity_compat
+    monkeypatch.setattr(identity_compat, "canonical_auren_home", lambda: tmp_path)
+    endpoint = record_local_mcp_endpoint("http://127.0.0.1:8766/mcp", tmp_path)
+    assert endpoint.is_file()
+    monkeypatch.setattr("portable.onboarding.socket.create_connection", lambda *args, **kwargs: nullcontext())
+    assert resolve_local_mcp_url() == "http://127.0.0.1:8766/mcp"
+    assert clear_local_mcp_endpoint(os.getpid()) is True
+    with pytest.raises(OnboardingError, match="no active local MCP endpoint"):
+        resolve_local_mcp_url()
