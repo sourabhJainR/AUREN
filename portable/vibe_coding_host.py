@@ -2808,6 +2808,7 @@ def inspect_vibe_host_readiness(config: VibeHostConfig, *, provider_fabric: Any 
     MCP server, or claim live provider conformance.
     """
     issues: list[str] = []
+    warnings: list[str] = []
     tool_status: dict[str, str] = {}
     tools = config.mcp_tools if isinstance(config.mcp_tools, Mapping) else {}
 
@@ -2827,6 +2828,8 @@ def inspect_vibe_host_readiness(config: VibeHostConfig, *, provider_fabric: Any 
     elif getattr(writer, "authenticated", None) is None:
         warnings.append("provider_cli_auth_not_verified")
     if writer is not None and getattr(writer, "command", None) and config.allow_workspace_writes and config.provider != "codex":
+        if getattr(writer, "authenticated", None) is None:
+            issues.append("provider_cli_auth_not_verified")
         execution = getattr(writer, "execution", {})
         execution = execution if isinstance(execution, Mapping) else {}
         write_args = execution.get("write_args")
