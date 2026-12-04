@@ -40,6 +40,8 @@ class ProviderCapability:
     capabilities: tuple[str, ...] = ()
     evidence: tuple[str, ...] = ()
     execution: Mapping[str, Any] = field(default_factory=dict)
+    authenticated: bool | None = None
+    auth_evidence: str | None = None
 
     def supports(self, capability: str) -> bool:
         return capability in self.capabilities
@@ -115,6 +117,24 @@ class ProviderFabric:
                         else None
                     )
             version = self._version(command) if command else None
+            auth_args = manifest.get("auth_probe_args") if isinstance(manifest, Mapping) else None
+            if provider == "codex" and auth_args is None:
+                auth_args = ["login", "status"]
+            authenticated: bool | None = None
+            auth_evidence: str | None = None
+            if command and isinstance(auth_args, list) and auth_args and all(
+                isinstance(item, str) and item and len(item) <= 256 for item in auth_args
+            ):
+                try:
+                    auth_result = subprocess.run(
+                        [command, *auth_args], capture_output=True, text=True,
+                        timeout=5, check=False,
+                    )
+                    authenticated = auth_result.returncode == 0
+                    auth_evidence = f"auth_probe_exit_code:{auth_result.returncode}"
+                except (OSError, subprocess.SubprocessError):
+                    authenticated = False
+                    auth_evidence = "auth_probe_failed"
             if provider != "codex" and "workspace_write" in capabilities:
                 acceptance = manifest.get("write_acceptance", {}) if isinstance(manifest, Mapping) else {}
                 accepted = (
@@ -143,7 +163,7 @@ class ProviderFabric:
             if command:
                 discovered[provider] = ProviderCapability(
                     provider, command, version, tuple(sorted(capabilities)),
-                    tuple(evidence), execution,
+                    tuple(evidence), execution, authenticated, auth_evidence,
                 )
         if refresh:
             self.persist(discovered)
