@@ -77,6 +77,9 @@ class RemoteMCPServiceTests(unittest.TestCase):
         )
 
         self.assertEqual(result["status"], "accepted")
+        self.assertEqual(result["execution_mode"], "coding")
+        self.assertFalse(result["execution_started"])
+        self.assertIn("does not mean execution", result["message"])
         self.assertEqual(captured["admission_context"]["execution_mode"], "coding")
         self.assertEqual(captured["trigger_context"]["execution_mode"], "coding")
 
