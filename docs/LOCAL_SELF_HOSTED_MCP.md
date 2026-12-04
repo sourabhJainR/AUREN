@@ -195,3 +195,20 @@ The command performs read-only checks:
 It does not invoke tools, submit work, approve actions, or call remote model APIs. It returns a secret-free JSON report and exits non-zero if either service is unhealthy or required tools are missing. Supply `--mcp-url` and `--token-file` only when using non-default local settings.
 
 This verifies the AUREN local service boundary. It does not prove that a separately installed Codex, Claude, Gemini or ChatGPT client has loaded the configuration; each real client still needs its own smoke test.
+
+## Claude Code user-scope registration (manual)
+
+For a local HTTP MCP host configured with dashboard port **8765** and MCP port **8766**, start AUREN first:
+
+```powershell
+python auren_cli.py local --project-root "C:\\Work\\YourProject" --dashboard-port 8765 --mcp-port 8766
+```
+
+The host must be running and ready before registering the server. The bearer token is stored in `~/.auren/mcp/local-operator.token` (Windows: `%USERPROFILE%\\.auren\\mcp\\local-operator.token`; honor `AUREN_HOME` if configured). Register at user scope with Claude Code:
+
+```powershell
+$token = Get-Content "$HOME\\.auren\\mcp\\local-operator.token" -Raw
+claude mcp add --scope user --transport http auren http://127.0.0.1:8766/mcp --header "Authorization: Bearer $token"
+```
+
+This command is a manual configuration example. Confirm the installed Claude CLI's argument syntax with `claude mcp add --help` if it differs. Do not paste or commit the token. Verify with `claude mcp list`, then make a read-only MCP call; a registered/connected status alone is not complete readiness evidence. Also run AUREN's `auren verify-local` for its own service-side checks.
