@@ -1497,6 +1497,9 @@ from pathlib import Path
 if "--version" in sys.argv:
     print("codex host-test 1.0")
     raise SystemExit(0)
+if sys.argv[1:] == ["login", "status"]:
+    print("authenticated")
+    raise SystemExit(0)
 prompt = json.loads(sys.stdin.read())
 stage = prompt["stage"]
 outputs = {
@@ -2132,7 +2135,7 @@ class VibeHostReadinessTests(unittest.TestCase):
             self.assertIn("--workspace-write", argv)
             prompt = json.loads(run.call_args.kwargs["input_text"])
             self.assertEqual(prompt["intent"], "implement a feature\nwith Windows line endings")
-            self.assertEqual(prompt["state"]["workspace_root"], str(root))
+            self.assertEqual(prompt["workspace_root"], str(root))
 
     def test_manifest_provider_without_write_contract_is_read_only(self):
         with tempfile.TemporaryDirectory() as temp:
