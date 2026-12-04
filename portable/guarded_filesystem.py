@@ -174,8 +174,8 @@ def write_workspace_text(root: str | Path, relative_path: str | Path, content: s
             normalized = normalized.replace("\n", "\r\n")
         if has_bom and not normalized.startswith("\ufeff"):
             normalized = "\ufeff" + normalized
-    with open_workspace_file(root, relative_path, "w", create_parents=True) as stream:
-        stream.write(normalized)
+    with open_workspace_file(root, relative_path, "wb", create_parents=True) as stream:
+        stream.write(normalized.encode("utf-8"))
         stream.flush()
         if hasattr(stream, "fileno"):
             os.fsync(stream.fileno())
