@@ -114,7 +114,7 @@ class ProviderFabric:
                         else None
                     )
             version = self._version(command) if command else None
-            if provider not in DEFAULT_PROVIDERS and "workspace_write" in capabilities:
+            if provider != "codex" and "workspace_write" in capabilities:
                 acceptance = manifest.get("write_acceptance", {}) if isinstance(manifest, Mapping) else {}
                 accepted = (
                     isinstance(acceptance, Mapping)
