@@ -1,4 +1,6 @@
 from pathlib import Path
+import subprocess
+import sys
 
 from portable.adaptive_runtime import AdaptiveRuntime
 from portable.lifecycle_hooks import HookBus, HookDecision, HookEvent, HookPhase
@@ -77,3 +79,61 @@ def test_adaptive_runtime_composes_graph_hooks_and_checkpoint(tmp_path: Path):
     assert checkpoint is not None
     assert checkpoint.stage == "complete"
     assert checkpoint.remaining_batches == []
+
+
+def test_provider_fabric_discovers_custom_manifest_adapters(tmp_path: Path):
+    import json
+    command = Path(sys.executable)
+    version_result = subprocess.run([str(command), "--version"], capture_output=True, text=True, check=True)
+    provider_version = (version_result.stdout or version_result.stderr).strip().splitlines()[0]
+    (tmp_path / "my-agent.json").write_text(
+        json.dumps({
+            "schema_version": "auren-agent-provider-v1",
+            "provider": "my-agent",
+            "command": str(command),
+            "capabilities": ["agent", "workspace_write", "isolated_worktree"],
+            "write_acceptance": {
+                "status": "passed",
+                "provider_version": provider_version,
+                "evidence_ref": "acceptance://my-agent/fixture",
+            },
+            "execution": {
+                "prompt_transport": "stdin",
+                "read_args": ["run", "--read-only"],
+                "write_args": ["run", "--workspace-write"],
+            },
+        }),
+        encoding="utf-8",
+    )
+    result = ProviderFabric(tmp_path).discover()
+    assert "my-agent" in result
+    assert result["my-agent"].command == str(command)
+    assert result["my-agent"].supports("workspace_write")
+    assert result["my-agent"].execution["write_args"] == ["run", "--workspace-write"]
+
+
+def test_provider_fabric_ignores_custom_manifest_with_wrong_schema(tmp_path: Path):
+    (tmp_path / "my-agent.json").write_text(
+        '{"provider":"my-agent","command":"my-agent","capabilities":["workspace_write"]}',
+        encoding="utf-8",
+    )
+    assert "my-agent" not in ProviderFabric(tmp_path).discover()
+
+
+def test_provider_fabric_does_not_grant_custom_write_without_versioned_acceptance(tmp_path: Path):
+    import json
+    command = Path(sys.executable)
+    (tmp_path / "my-agent.json").write_text(
+        json.dumps({
+            "schema_version": "auren-agent-provider-v1",
+            "provider": "my-agent",
+            "command": str(command),
+            "capabilities": ["agent", "workspace_write", "isolated_worktree"],
+            "execution": {"read_args": ["run"], "write_args": ["run", "--write"]},
+        }),
+        encoding="utf-8",
+    )
+    result = ProviderFabric(tmp_path).discover()
+    assert "my-agent" in result
+    assert not result["my-agent"].supports("workspace_write")
+    assert not result["my-agent"].supports("isolated_worktree")

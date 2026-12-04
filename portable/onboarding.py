@@ -608,8 +608,13 @@ def doctor(project_root: str | Path = ".") -> dict[str, Any]:
         host_config_path = Path.home().expanduser() / ".auren" / "vibe-coding" / "host.json"
         host_config = load_host_config(host_config_path)
         report["vibe_coding_host"] = inspect_vibe_host_readiness(host_config)
-    except FileNotFoundError:
-        report["vibe_coding_host"] = {"status": "not_configured"}
+    except FileNotFoundError as exc:
+        report["vibe_coding_host"] = {
+            "status": "not_configured",
+            "issues": ["host_config_missing"],
+            "reason": str(exc),
+            "next_action": "Create ~/.auren/vibe-coding/host.json with a reviewed provider, reviewer, test commands, security MCP and isolated-worktree policy, then rerun auren doctor.",
+        }
     except Exception as exc:
         report["vibe_coding_host"] = {"status": "blocked", "reason": type(exc).__name__}
     try:
