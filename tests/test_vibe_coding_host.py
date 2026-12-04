@@ -2201,3 +2201,24 @@ class VibeHostReadinessTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_automatic_writer_selection_skips_installed_but_unauthenticated_codex(self):
+        from types import SimpleNamespace
+        class Fabric:
+            def discover(self):
+                return {
+                    "codex": SimpleNamespace(
+                        command="codex", authenticated=False, execution={},
+                        supports=lambda capability: capability in {"workspace_write", "isolated_worktree", "os_sandbox"},
+                    ),
+                    "my-agent": SimpleNamespace(
+                        command="my-agent", authenticated=True,
+                        execution={
+                            "read_args": ["read"], "write_args": ["write"],
+                            "prompt_transport": "stdin",
+                        },
+                        supports=lambda capability: capability in {"workspace_write", "isolated_worktree", "os_sandbox"},
+                    ),
+                }
+        agent = ProviderCliAgent(allow_workspace_writes=True, provider_fabric=Fabric())
+        self.assertEqual("my-agent", agent.provider)
