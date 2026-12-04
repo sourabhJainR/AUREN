@@ -170,9 +170,6 @@ class GuardedFilesystemTests(unittest.TestCase):
 
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class GuardedFilesystemLineEndingTests(unittest.TestCase):
     def test_write_workspace_text_normalizes_crlf_and_preserves_existing_crlf_and_utf8_bom(self):
@@ -192,3 +189,8 @@ class GuardedFilesystemLineEndingTests(unittest.TestCase):
             root.mkdir()
             write_workspace_text(root, "folder\\\\new.txt", "one\\r\\ntwo\\rthree")
             self.assertEqual(read_workspace_bytes(root, "folder/new.txt"), b"one\\ntwo\\nthree")
+
+
+
+if __name__ == "__main__":
+    unittest.main()
