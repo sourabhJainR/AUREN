@@ -446,6 +446,10 @@ def record_local_mcp_endpoint(mcp_url: str, project_root: str | Path) -> Path:
         os.replace(temporary, path)
         if os.name != "nt":
             os.chmod(path, 0o600)
+        else:
+            from .windows_acl import enforce_private_acl
+            enforce_private_acl(path.parent, directory=True)
+            enforce_private_acl(path, directory=False)
     finally:
         try:
             os.unlink(temporary)
