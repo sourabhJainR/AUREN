@@ -659,6 +659,7 @@ os._exit(87)
                 composition.vibe_host_config_path = config_path
                 composition.vibe_host_config_digest = hashlib.sha256(config_path.read_bytes()).hexdigest()
                 composition.vibe_host_status = {"status": "ready"}
+                composition._refresh_vibe_host_readiness = lambda: None
                 principal = service.token_verifier.verify(token_path.read_text(encoding="utf-8").strip())
 
                 admitted = composition.admit_task(
@@ -689,6 +690,7 @@ os._exit(87)
                 composition.vibe_host_config_path = config_path
                 composition.vibe_host_config_digest = hashlib.sha256(config_path.read_bytes()).hexdigest()
                 composition.vibe_host_status = {"status": "ready"}
+                composition._refresh_vibe_host_readiness = lambda: None
                 principal = service.token_verifier.verify(token_path.read_text(encoding="utf-8").strip())
                 with patch.object(composition, "_local_model_candidates", return_value=["local-test-model"]):
                     admitted = composition.admit_task(
