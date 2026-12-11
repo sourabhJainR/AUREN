@@ -1022,11 +1022,27 @@ class AurenMCPService:
                 "accepted" if trigger_status in {"pending", "claimed"}
                 else summary.get("status", trigger_status)
             )
+            admitted_mode = host_context.get("_auren_local_execution_mode", execution_mode)
+            execution_started = trigger_status in {
+                "running", "awaiting_approval", "reviewing", "verifying", "completed",
+            }
+            completion_verified = bool(summary.get("completion_verified", False))
+            if completion_verified:
+                message = "Task completion evidence is verified."
+            elif execution_started:
+                message = "Task execution has started; completion is not yet verified."
+            else:
+                message = f"Task accepted for {admitted_mode} execution; execution has not started and completion is not verified."
             return {
-                "task_id": receipt.trigger_id, "status": reported_status,
-                "trigger_status": trigger_status, "accepted_at": receipt.accepted_at,
-                "completion_verified": bool(summary.get("completion_verified", False)),
+                "task_id": receipt.trigger_id,
+                "status": reported_status,
+                "trigger_status": trigger_status,
+                "execution_mode": admitted_mode,
+                "execution_started": execution_started,
+                "accepted_at": receipt.accepted_at,
+                "completion_verified": completion_verified,
                 "cancellation_requested": bool(summary.get("cancellation_requested", False)),
+                "message": message,
             }
         if name == "auren.list_tasks":
             self._require(principal, _SCOPE_READ)

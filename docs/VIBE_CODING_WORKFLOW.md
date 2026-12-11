@@ -148,7 +148,7 @@ The receipt retains evaluation counts, distinct workflow IDs, and evidence refer
 
 ## Canonical runtime and MCP integration
 
-When the host config at ~/.auren/vibe-coding/host.json is valid, Codex CLI is installed, and isolated-worktree writes are enabled, the built-in local composition registers the existing Vibe Coding host as a governed ExecutionController handler. MCP task submission accepts `execution_mode=proposal|coding|auto`: proposal is read-only, coding explicitly requires the executor and fails closed if it is not ready, and auto preserves the existing automatic selection. The mode is bound into the admission context and stable idempotency record so a retry cannot silently change from proposal to code execution. Local MCP tasks and the factory-free remote MCP service both use this same composition; there is no second supervisor or independent task authority.
+When the host config at ~/.auren/vibe-coding/host.json is valid, a configured workspace writer advertises the required write and isolated-worktree capabilities, and isolated-worktree writes are enabled, the built-in local composition registers the existing Vibe Coding host as a governed ExecutionController handler. MCP task submission accepts `execution_mode=proposal|coding|auto`: proposal is read-only, coding explicitly requires the executor and fails closed if it is not ready, and auto preserves the existing automatic selection. The mode is bound into the admission context and stable idempotency record so a retry cannot silently change from proposal to code execution. Local MCP tasks and the factory-free remote MCP service both use this same composition; there is no second supervisor or independent task authority.
 
 For a single-user local installation, `approval_mode` defaults to `owner_auto`. AUREN records a durable approval decision from its verified host-owned local operator identity, so normal code changes do not stop for an approval prompt. This is not an approval bypass: the decision is bound to the exact task, workspace, source revision and Guard policy, and is written to the durable approval audit chain before execution. Set `"approval_mode": "manual"` to require a separate approval action. Remote execution does not inherit this local-owner mode.
 
@@ -205,11 +205,42 @@ Create `~/.auren/vibe-coding/host.json` with mode `0600`. The config is executab
 }
 ```
 
-Before a local coding task is admitted, `auren doctor` and the local runtime use the same read-only readiness preflight. It checks the Codex workspace writer, a distinct Claude reviewer or configured `independent_review` MCP tool, the required web-search/security/browser capabilities, and the executables for configured test commands, MCP tools, and operation lookups. A `ready` result confirms that the configured commands are present; it is not a live provider, MCP handshake, model-quality, or sandbox acceptance result. The Vibe CLI adapter supports Codex for workspace writes and Claude for read-only review. Gemini CLI discovery does not imply that the Vibe executor can invoke Gemini.
+Before a local coding task is admitted, `auren doctor` and the local runtime use the same read-only readiness preflight. It checks the configured writer's command and write/isolation contract, a distinct configured reviewer or `independent_review` MCP tool, the required web-search/security/browser capabilities, and the executables for configured test commands, MCP tools, and operation lookups. A `ready` result confirms that the configured commands are present; it is not a live provider, MCP handshake, model-quality, or sandbox acceptance result. Codex retains its native workspace-write sandbox adapter. Claude is read-only by default. Any other CLI, including a CLI configured as a writer, can use an explicit ~/.auren/providers/<provider>.json manifest; discovery alone does not grant write authority.
 
 For every consequential stage, declare provider capabilities only when the configured host provider really supports them. The top-level `provider_capabilities` object accepts `development`, `preview_deployment`, and `production_deploy`; each declaration must explicitly set `supports_provider_idempotency` and `lookup_not_found_is_authoritative` to booleans. The matching `repository`, `deployment`, or `release` MCP tool must configure an `operation_lookup` command that queries the same provider operation namespace. Do not set either capability to true based on AUREN's local ledger alone. If repository-write recovery is not configured, the development stage blocks before invoking the agent or repository tool. Missing, pending, malformed, or ambiguous lookup results never authorize redispatch.
 
+
+
+The security prerequisite is satisfied by an executable, operator-configured MCP server under host.json's mcp_tools.security entry. The entry must contain an argv array and the server's real tool_name. That tool must run the repository/dependency/secret checks required by the project's policy and return structured findings plus evidence; a command being installed is only a readiness prerequisite, not proof that a security scan passed. Keep security_tool_required=true when policy requires this gate.
+
 The paths and tool names above are schema placeholders, not installed integrations. Replace them with real local MCP servers. If the project has a browser UI, configure `browser_qa_required=true`, `preview_deployment_required=true`, and actual `browser`, `deployment`, and `preview` MCP tools. Preview receipts must identify a non-production environment, return an HTTPS or loopback URL, and report `health_status="passed"`. The research adapter extracts source locators from the configured search tool and refuses to pass with fewer than two distinct public HTTPS sources. A separate `independent_review` MCP tool can be used instead of a reviewer CLI; otherwise configure a reviewer provider different from the implementation provider.
+
+
+#### Provider-neutral CLI adapter manifest
+
+AUREN can invoke an additional CLI without adding a vendor-specific branch. Create a machine-local manifest at ~/.auren/providers/<provider>.json:
+
+```json
+{
+  "schema_version": "auren-agent-provider-v1",
+  "provider": "my-agent",
+  "command": "my-agent",
+  "capabilities": ["agent", "structured_output", "workspace_write", "isolated_worktree"],
+  "auth_probe_args": ["auth", "status"],
+  "write_acceptance": {
+    "status": "passed",
+    "provider_version": "my-agent 1.0.0",
+    "evidence_ref": "file:///path/to/provider-write-acceptance.json"
+  },
+  "execution": {
+    "prompt_transport": "stdin",
+    "read_args": ["run", "--json", "--workspace", "{workspace}", "--read-only"],
+    "write_args": ["run", "--json", "--workspace", "{workspace}", "--workspace-write"]
+  }
+}
+```
+
+The provider command must return one JSON object matching the stage output contract. Set auth_probe_args to the provider's non-interactive sign-in status command; AUREN records an unsuccessful probe as a blocking readiness issue. For a local provider that does not require sign-in, set auth_required=false explicitly. A custom writer or reviewer without an auth probe or explicit no-auth declaration remains blocked as unverified. Only {workspace} is supported for stdin transport; argument transport additionally requires exactly one {prompt} placeholder. A custom writer is not enabled by discovery alone. The manifest must include a passing write_acceptance record whose provider_version exactly matches the discovered --version output and whose evidence_ref points to the operator's isolated-write acceptance report. This record is an operator attestation, not cryptographic proof; AUREN's host acceptance suite must test that writes remain inside the disposable worktree and that an attempted escape is denied. A reviewer can be any separately configured provider; reviewer identity must differ from the implementation provider unless a separately configured independent-review MCP adapter supplies the review.
 
 ### Run against a real Git project
 

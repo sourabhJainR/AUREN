@@ -26,6 +26,9 @@ CAPABILITIES = (
     "tool_interception",
     "mcp",
     "background_execution",
+    "workspace_write",
+    "isolated_worktree",
+    "os_sandbox",
 )
 
 
@@ -36,6 +39,9 @@ class ProviderCapability:
     version: str | None
     capabilities: tuple[str, ...] = ()
     evidence: tuple[str, ...] = ()
+    execution: Mapping[str, Any] = field(default_factory=dict)
+    authenticated: bool | None = None
+    auth_evidence: str | None = None
 
     def supports(self, capability: str) -> bool:
         return capability in self.capabilities
@@ -59,7 +65,7 @@ class RoutingDecision:
 
 DEFAULT_PROVIDERS: dict[str, tuple[str, ...]] = {
     "claude": ("agent", "subagent", "hooks", "session_resume", "structured_output", "tool_interception", "mcp", "background_execution"),
-    "codex": ("agent", "subagent", "session_resume", "structured_output", "mcp"),
+    "codex": ("agent", "subagent", "session_resume", "structured_output", "mcp", "workspace_write", "isolated_worktree", "os_sandbox"),
     "gemini": ("agent", "subagent", "hooks", "session_resume", "structured_output", "mcp"),
     "copilot": ("agent", "subagent", "hooks", "structured_output", "mcp"),
 }
@@ -73,19 +79,94 @@ class ProviderFabric:
 
     def discover(self, *, refresh: bool = False) -> dict[str, ProviderCapability]:
         discovered: dict[str, ProviderCapability] = {}
-        for provider, capabilities in DEFAULT_PROVIDERS.items():
+        manifest_names = {
+            path.stem for path in self.manifest_dir.glob("*.json")
+            if path.is_file() and path.stem != "capabilities"
+        } if self.manifest_dir.is_dir() else set()
+        for provider in sorted(set(DEFAULT_PROVIDERS) | manifest_names):
+            if not provider or len(provider) > 64 or not all(
+                character.isalnum() or character in "_-" for character in provider
+            ):
+                continue
+            capabilities = DEFAULT_PROVIDERS.get(provider, ("agent",))
+            manifest = self._manifest(provider)
+            if provider not in DEFAULT_PROVIDERS and (
+                not isinstance(manifest, dict)
+                or manifest.get("schema_version") != "auren-agent-provider-v1"
+                or manifest.get("provider") != provider
+            ):
+                continue
             command = shutil.which(provider)
+            execution: Mapping[str, Any] = {}
+            if manifest:
+                declared = manifest.get("capabilities", [])
+                if not isinstance(declared, list) or any(
+                    not isinstance(item, str) or not item.strip() for item in declared
+                ):
+                    continue
+                capabilities = tuple(sorted(set(capabilities) | set(declared)))
+                execution_value = manifest.get("execution", {})
+                if isinstance(execution_value, Mapping):
+                    execution = dict(execution_value)
+                manifest_command = manifest.get("command")
+                if isinstance(manifest_command, str) and manifest_command.strip():
+                    command = shutil.which(manifest_command) or (
+                        manifest_command if Path(manifest_command).is_absolute()
+                        and Path(manifest_command).is_file()
+                        and (os.name == "nt" or os.access(manifest_command, os.X_OK))
+                        else None
+                    )
             version = self._version(command) if command else None
+            auth_args = manifest.get("auth_probe_args") if isinstance(manifest, Mapping) else None
+            if provider == "codex" and auth_args is None:
+                auth_args = ["login", "status"]
+            elif provider == "claude" and auth_args is None:
+                auth_args = ["auth", "status"]
+            authenticated: bool | None = True if manifest and manifest.get("auth_required") is False else None
+            auth_evidence: str | None = "auth_not_required" if authenticated is True else None
+            if command and isinstance(auth_args, list) and 1 <= len(auth_args) <= 32 and all(
+                isinstance(item, str) and item and len(item) <= 256 for item in auth_args
+            ):
+                try:
+                    auth_result = subprocess.run(
+                        [command, *auth_args], capture_output=True, text=True,
+                        timeout=5, check=False,
+                    )
+                    authenticated = auth_result.returncode == 0
+                    auth_evidence = f"auth_probe_exit_code:{auth_result.returncode}"
+                except (OSError, subprocess.SubprocessError):
+                    authenticated = False
+                    auth_evidence = "auth_probe_failed"
+            if provider != "codex" and "workspace_write" in capabilities:
+                acceptance = manifest.get("write_acceptance", {}) if isinstance(manifest, Mapping) else {}
+                accepted = (
+                    isinstance(acceptance, Mapping)
+                    and acceptance.get("status") == "passed"
+                    and isinstance(acceptance.get("evidence_ref"), str)
+                    and bool(acceptance.get("evidence_ref").strip())
+                    and isinstance(acceptance.get("provider_version"), str)
+                    and acceptance.get("provider_version") == version
+                    and "isolated_worktree" in capabilities
+                    and "os_sandbox" in capabilities
+                    and acceptance.get("isolation") == "os_sandbox"
+                    and acceptance.get("escape_attempts_denied") is True
+                )
+                if not accepted:
+                    capabilities = tuple(
+                        item for item in capabilities
+                        if item not in {"workspace_write", "isolated_worktree", "os_sandbox"}
+                    )
             evidence: list[str] = []
             if command:
                 evidence.append(f"command:{command}")
                 evidence.append(f"version:{version or 'unknown'}")
-            manifest = self._manifest(provider)
             if manifest:
-                capabilities = tuple(sorted(set(capabilities) | set(manifest.get("capabilities", []))))
                 evidence.append("manifest")
-            if command or manifest:
-                discovered[provider] = ProviderCapability(provider, command, version, tuple(sorted(capabilities)), tuple(evidence))
+            if command:
+                discovered[provider] = ProviderCapability(
+                    provider, command, version, tuple(sorted(capabilities)),
+                    tuple(evidence), execution, authenticated, auth_evidence,
+                )
         if refresh:
             self.persist(discovered)
         return discovered

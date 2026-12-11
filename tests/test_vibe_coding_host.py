@@ -19,6 +19,7 @@ from portable.runtime_recovery import RuntimeExecutionGuard
 from portable.side_effect_ledger import DurableSideEffectLedger
 from portable.vibe_coding_adapters import AdapterUnavailable
 from portable.vibe_coding import VibeCodingCheckpoint, VibeStage
+from portable.provider_fabric import ProviderFabric
 from portable.vibe_coding_host import (
     DurableVibeCheckpointStore,
     IsolatedGitWorktree,
@@ -285,6 +286,24 @@ class VibeCodingHostTests(unittest.TestCase):
             self.assertFalse((worktree / "src").exists())
             status = subprocess.run(["git", "-C", str(source), "status", "--porcelain"], check=True, text=True, capture_output=True)
             self.assertEqual(status.stdout.strip(), "")
+
+    def test_isolated_worktree_admits_dirty_source_without_touching_local_files(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            source = base / "source"
+            revision = init_git(source)
+            (source / "README.md").write_text("operator-local edit\n", encoding="utf-8")
+            (source / "AppKeys.cs").write_text("local-secret-placeholder\n", encoding="utf-8")
+            (source / "local-cache.bin").write_bytes(b"local-cache")
+            lease = IsolatedGitWorktree(source, "dirty-source-test", base / "worktrees")
+            worktree = lease.open()
+            self.assertEqual(lease.base_revision, revision)
+            self.assertEqual((worktree / "README.md").read_text(encoding="utf-8"), "# Sample project\n")
+            self.assertFalse((worktree / "AppKeys.cs").exists())
+            self.assertFalse((worktree / "local-cache.bin").exists())
+            self.assertEqual((source / "README.md").read_text(encoding="utf-8"), "operator-local edit\n")
+            self.assertEqual((source / "AppKeys.cs").read_text(encoding="utf-8"), "local-secret-placeholder\n")
+            self.assertEqual((source / "local-cache.bin").read_bytes(), b"local-cache")
 
     def test_local_repository_and_test_adapters_use_real_git_and_subprocess_evidence(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -1478,6 +1497,9 @@ from pathlib import Path
 if "--version" in sys.argv:
     print("codex host-test 1.0")
     raise SystemExit(0)
+if sys.argv[1:] == ["login", "status"]:
+    print("authenticated")
+    raise SystemExit(0)
 prompt = json.loads(sys.stdin.read())
 stage = prompt["stage"]
 outputs = {
@@ -2033,9 +2055,175 @@ class VibeHostReadinessTests(unittest.TestCase):
         self.assertIn("provider_idempotency_not_declared:production_deploy", result["issues"])
         self.assertIn("provider_lookup_not_authoritative:production_deploy", result["issues"])
 
-    def test_gemini_cli_is_not_invoked_with_claude_command_line_flags(self):
-        with self.assertRaisesRegex(AdapterUnavailable, "unsupported Vibe Coding CLI adapter"):
-            ProviderCliAgent(provider="gemini", allow_workspace_writes=False)
+    def test_gemini_cli_requires_an_explicit_invocation_contract(self):
+        from types import SimpleNamespace
+        class Fabric:
+            def discover(self):
+                return {
+                    "gemini": SimpleNamespace(
+                        command="gemini",
+                        execution={},
+                        authenticated=True,
+                        supports=lambda capability: capability == "agent",
+                    )
+                }
+        agent = ProviderCliAgent(
+            provider="gemini", allow_workspace_writes=False,
+            provider_fabric=Fabric(),
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            with self.assertRaisesRegex(AdapterUnavailable, "invocation arguments"):
+                agent({
+                    "stage": "idea", "intent": "inspect a project",
+                    "state": {"workspace_root": temp},
+                })
+
+
+    def test_manifest_configured_provider_can_be_used_for_workspace_writes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            command = Path(sys.executable)
+            version_result = subprocess.run(
+                [str(command), "--version"], capture_output=True, text=True, check=True,
+            )
+            provider_version = (version_result.stdout or version_result.stderr).strip().splitlines()[0]
+            manifest_dir = root / "providers"
+            manifest_dir.mkdir()
+            manifest = {
+                "schema_version": "auren-agent-provider-v1",
+                "provider": "my-agent",
+                "command": str(command),
+                "capabilities": ["agent", "structured_output", "workspace_write", "isolated_worktree", "os_sandbox"],
+                "write_acceptance": {
+                    "status": "passed",
+                    "provider_version": provider_version,
+                    "evidence_ref": "acceptance://my-agent/python-fixture",
+                    "isolation": "os_sandbox",
+                    "escape_attempts_denied": True,
+                },
+                "auth_probe_args": ["--version"],
+                "execution": {
+                    "prompt_transport": "stdin",
+                    "read_args": ["run", "--json", "--workspace", "{workspace}", "--read-only"],
+                    "write_args": ["run", "--json", "--workspace", "{workspace}", "--workspace-write"],
+                },
+            }
+            (manifest_dir / "my-agent.json").write_text(json.dumps(manifest), encoding="utf-8")
+            fabric = ProviderFabric(manifest_dir)
+            discovered = fabric.discover()
+            self.assertIn("my-agent", discovered)
+            self.assertTrue(discovered["my-agent"].supports("workspace_write"))
+            self.assertTrue(discovered["my-agent"].supports("isolated_worktree"))
+            with patch("portable.vibe_coding_host._run") as run:
+                run.return_value = subprocess.CompletedProcess(
+                    args=[str(command)], returncode=0,
+                    stdout='{"status":"passed","evidence":[{"source":"test","locator":"test://provider"}]}',
+                    stderr="",
+                )
+                agent = ProviderCliAgent(
+                    provider="my-agent", allow_workspace_writes=True,
+                    provider_fabric=fabric,
+                )
+                result = agent({
+                    "stage": "development",
+                    "intent": "implement a feature\r\nwith Windows line endings",
+                    "state": {"workspace_root": str(root)},
+                })
+            self.assertEqual(result["status"], "passed")
+            argv = run.call_args.args[0]
+            self.assertEqual(argv[0], str(command))
+            self.assertIn("--workspace-write", argv)
+            prompt = json.loads(run.call_args.kwargs["input_text"])
+            self.assertEqual(prompt["intent"], "implement a feature\nwith Windows line endings")
+            self.assertEqual(prompt["workspace_root"], str(root.resolve()))
+
+    def test_manifest_provider_without_write_contract_is_read_only(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            command = Path(sys.executable)
+            manifest_dir = root / "providers"
+            manifest_dir.mkdir()
+            (manifest_dir / "my-reviewer.json").write_text(json.dumps({
+                "schema_version": "auren-agent-provider-v1",
+                "provider": "my-reviewer",
+                "command": str(command),
+                "capabilities": ["agent", "structured_output"],
+                "execution": {"prompt_transport": "stdin", "read_args": ["review", "--json"]},
+            }), encoding="utf-8")
+            fabric = ProviderFabric(manifest_dir)
+            with self.assertRaisesRegex(AdapterUnavailable, "authentication is not verified|workspace-write invocation"):
+                ProviderCliAgent(
+                    provider="my-reviewer", allow_workspace_writes=True,
+                    provider_fabric=fabric,
+                )
+
+    def test_readiness_accepts_a_manifest_writer_and_arbitrary_distinct_reviewer(self):
+        class CapableProvider:
+            def __init__(self, command, capabilities=(), execution=None):
+                self.command = command
+                self.capabilities = tuple(capabilities)
+                self.execution = execution or {}
+                self.authenticated = True
+            def supports(self, capability):
+                return capability in self.capabilities
+        config = VibeHostReadinessTests._config()
+        config.provider = "my-agent"
+        config.reviewer_provider = "my-reviewer"
+        providers = {
+            "my-agent": CapableProvider(
+                "/fake/my-agent", ("workspace_write", "isolated_worktree", "os_sandbox"),
+                {"read_args": ["read"], "write_args": ["write"], "prompt_transport": "stdin"},
+            ),
+            "my-reviewer": CapableProvider("/fake/my-reviewer", ("agent",), {"read_args": ["review"]}),
+        }
+        class Fabric:
+            def discover(self):
+                return providers
+        with patch("portable.vibe_coding_host.shutil.which", return_value="/fake/tool"):
+            result = inspect_vibe_host_readiness(config, provider_fabric=Fabric())
+        self.assertEqual("ready", result["status"])
+        self.assertEqual([], result["blockers"])
+
+    def test_readiness_reports_missing_custom_writer_write_capability(self):
+        class ReadOnlyProvider:
+            command = "/fake/read-only-agent"
+            execution = {"read_args": ["read"]}
+            authenticated = True
+            def supports(self, capability):
+                return capability == "agent"
+        config = VibeHostReadinessTests._config()
+        config.provider = "my-agent"
+        config.reviewer_provider = "my-reviewer"
+        class Fabric:
+            def discover(self):
+                return {"my-agent": ReadOnlyProvider(), "my-reviewer": ReadOnlyProvider()}
+        with patch("portable.vibe_coding_host.shutil.which", return_value="/fake/tool"):
+            result = inspect_vibe_host_readiness(config, provider_fabric=Fabric())
+        self.assertEqual("blocked", result["status"])
+        self.assertIn("provider_workspace_write_capability_missing", result["issues"])
+        self.assertTrue(any(item["remediation"] for item in result["blockers"]))
+
+
+    def test_automatic_writer_selection_skips_installed_but_unauthenticated_codex(self):
+        from types import SimpleNamespace
+        class Fabric:
+            def discover(self):
+                return {
+                    "codex": SimpleNamespace(
+                        command="codex", authenticated=False, execution={},
+                        supports=lambda capability: capability in {"workspace_write", "isolated_worktree", "os_sandbox"},
+                    ),
+                    "my-agent": SimpleNamespace(
+                        command="my-agent", authenticated=True,
+                        execution={
+                            "read_args": ["read"], "write_args": ["write"],
+                            "prompt_transport": "stdin",
+                        },
+                        supports=lambda capability: capability in {"workspace_write", "isolated_worktree", "os_sandbox"},
+                    ),
+                }
+        agent = ProviderCliAgent(allow_workspace_writes=True, provider_fabric=Fabric())
+        self.assertEqual("my-agent", agent.provider)
 
 
 if __name__ == "__main__":
