@@ -582,7 +582,7 @@ class ProviderCliAgent:
             raise ValueError("agent timeout must be between 5 and 1800 seconds")
         self.fabric = provider_fabric or ProviderFabric()
         discovered = self.fabric.discover()
-        if provider is not None:
+        if provider is not None and provider != "auto":
             preferred = (provider,)
         elif allow_workspace_writes:
             accepted_writers = tuple(
@@ -2852,14 +2852,40 @@ def inspect_vibe_host_readiness(config: VibeHostConfig, *, provider_fabric: Any 
         discovered = {}
         issues.append("provider_discovery_failed")
 
-    writer = discovered.get(config.provider) if isinstance(config.provider, str) else None
+    configured_provider = config.provider
+    if configured_provider == "auto":
+        if config.allow_workspace_writes:
+            candidates = [
+                (name, item) for name, item in sorted(discovered.items())
+                if item.command and item.authenticated is True
+                and item.supports("workspace_write")
+                and item.supports("isolated_worktree")
+                and (
+                    name == "codex"
+                    or (
+                        item.supports("os_sandbox")
+                        and isinstance(item.execution, Mapping)
+                        and bool(item.execution.get("write_args"))
+                        and bool(item.execution.get("read_args"))
+                    )
+                )
+            ]
+        else:
+            candidates = [
+                (name, item) for name, item in sorted(discovered.items())
+                if item.command and item.authenticated is not False
+            ]
+        writer_name, writer = candidates[0] if candidates else ("", None)
+    else:
+        writer_name = configured_provider if isinstance(configured_provider, str) else ""
+        writer = discovered.get(writer_name)
     if writer is None or not getattr(writer, "command", None):
         issues.append("provider_cli_missing")
     elif getattr(writer, "authenticated", None) is False:
         issues.append("provider_cli_not_authenticated")
     elif getattr(writer, "authenticated", None) is None:
         warnings.append("provider_cli_auth_not_verified")
-    if writer is not None and getattr(writer, "command", None) and config.allow_workspace_writes and config.provider != "codex":
+    if writer is not None and getattr(writer, "command", None) and config.allow_workspace_writes and writer_name != "codex":
         if getattr(writer, "authenticated", None) is None:
             issues.append("provider_cli_auth_not_verified")
         execution = getattr(writer, "execution", {})
