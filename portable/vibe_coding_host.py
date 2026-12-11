@@ -582,22 +582,37 @@ class ProviderCliAgent:
             raise ValueError("agent timeout must be between 5 and 1800 seconds")
         self.fabric = provider_fabric or ProviderFabric()
         discovered = self.fabric.discover()
-        if provider is not None:
+        if provider is not None and provider != "auto":
             preferred = (provider,)
         elif allow_workspace_writes:
             accepted_writers = tuple(
                 name for name, item in sorted(discovered.items())
-                if item.supports("workspace_write") and item.supports("isolated_worktree")
+                if item.supports("workspace_write")
+                and item.supports("isolated_worktree")
                 and item.authenticated is True
+                and (
+                    name == "codex"
+                    or (
+                        item.supports("os_sandbox")
+                        and isinstance(item.execution, Mapping)
+                        and bool(item.execution.get("write_args"))
+                        and bool(item.execution.get("read_args"))
+                    )
+                )
             )
+            # Select only from providers whose write, isolated-worktree and OS-sandbox
+            # capabilities were discovered and whose authentication is verified.
+            # Do not give one vendor implicit priority over another.
             preferred = tuple(
-                name for name in ("codex", *accepted_writers)
-                if name in discovered and discovered[name].authenticated is not False
+                name for name in accepted_writers
+                if name in discovered and discovered[name].authenticated is True
             )
         else:
+            # Read-only work can use any discovered, available CLI. Stable
+            # lexical ordering makes selection deterministic without vendor lock-in.
             preferred = tuple(
-                name for name in ("codex", "claude", *sorted(discovered))
-                if name in discovered and discovered[name].authenticated is not False
+                name for name in sorted(discovered)
+                if discovered[name].command and discovered[name].authenticated is not False
             )
         self.provider = next((name for name in dict.fromkeys(preferred) if name in discovered and discovered[name].command), "")
         if not self.provider:
@@ -2805,12 +2820,24 @@ def load_host_config(path: str | Path | None = None) -> VibeHostConfig:
                     f"mcp_tools.{lookup_capability}.operation_lookup"
                 )
         provider_capabilities[stage] = normalized
+    provider_value = raw.get("provider")
+    if not isinstance(provider_value, str) or not provider_value.strip():
+        raise ValueError("provider must be a non-empty CLI provider ID or 'auto'")
+    provider_value = provider_value.strip().lower()
+    if provider_value != "auto" and not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", provider_value):
+        raise ValueError("provider must be 'auto' or a valid provider ID")
+    reviewer_value = raw.get("reviewer_provider")
+    if reviewer_value is not None and (
+        not isinstance(reviewer_value, str)
+        or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", reviewer_value.strip().lower())
+    ):
+        raise ValueError("reviewer_provider must be a valid provider ID")
     approval_mode = raw.get("approval_mode", "owner_auto")
     if not isinstance(approval_mode, str) or approval_mode not in {"owner_auto", "manual"}:
         raise ValueError("approval_mode must be 'owner_auto' or 'manual'")
     return VibeHostConfig(
-        provider=raw.get("provider"),
-        reviewer_provider=raw.get("reviewer_provider"),
+        provider=provider_value,
+        reviewer_provider=reviewer_value.strip().lower() if isinstance(reviewer_value, str) else None,
         allow_workspace_writes=writes,
         test_commands=tuple(tuple(argv) for argv in commands),
         mcp_tools=tools,
@@ -2847,14 +2874,40 @@ def inspect_vibe_host_readiness(config: VibeHostConfig, *, provider_fabric: Any 
         discovered = {}
         issues.append("provider_discovery_failed")
 
-    writer = discovered.get(config.provider) if isinstance(config.provider, str) else None
+    configured_provider = config.provider
+    if configured_provider == "auto":
+        if config.allow_workspace_writes:
+            candidates = [
+                (name, item) for name, item in sorted(discovered.items())
+                if item.command and item.authenticated is True
+                and item.supports("workspace_write")
+                and item.supports("isolated_worktree")
+                and (
+                    name == "codex"
+                    or (
+                        item.supports("os_sandbox")
+                        and isinstance(item.execution, Mapping)
+                        and bool(item.execution.get("write_args"))
+                        and bool(item.execution.get("read_args"))
+                    )
+                )
+            ]
+        else:
+            candidates = [
+                (name, item) for name, item in sorted(discovered.items())
+                if item.command and item.authenticated is not False
+            ]
+        writer_name, writer = candidates[0] if candidates else ("", None)
+    else:
+        writer_name = configured_provider if isinstance(configured_provider, str) else ""
+        writer = discovered.get(writer_name)
     if writer is None or not getattr(writer, "command", None):
         issues.append("provider_cli_missing")
     elif getattr(writer, "authenticated", None) is False:
         issues.append("provider_cli_not_authenticated")
     elif getattr(writer, "authenticated", None) is None:
         warnings.append("provider_cli_auth_not_verified")
-    if writer is not None and getattr(writer, "command", None) and config.allow_workspace_writes and config.provider != "codex":
+    if writer is not None and getattr(writer, "command", None) and config.allow_workspace_writes and writer_name != "codex":
         if getattr(writer, "authenticated", None) is None:
             issues.append("provider_cli_auth_not_verified")
         execution = getattr(writer, "execution", {})
@@ -2884,7 +2937,7 @@ def inspect_vibe_host_readiness(config: VibeHostConfig, *, provider_fabric: Any 
         reviewer = config.reviewer_provider
         if not reviewer:
             issues.append("independent_reviewer_not_configured")
-        elif reviewer == config.provider:
+        elif reviewer == writer_name:
             issues.append("reviewer_must_differ_from_implementation_provider")
         else:
             reviewer_capability = discovered.get(reviewer)
@@ -2985,7 +3038,8 @@ def inspect_vibe_host_readiness(config: VibeHostConfig, *, provider_fabric: Any 
     ]
     return {
         "status": status,
-        "provider": config.provider,
+        "provider": writer_name or config.provider,
+        "configured_provider": config.provider,
         "reviewer_provider": config.reviewer_provider,
         "tool_commands": tool_status,
         "issues": issues,

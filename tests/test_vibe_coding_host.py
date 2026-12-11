@@ -19,7 +19,7 @@ from portable.runtime_recovery import RuntimeExecutionGuard
 from portable.side_effect_ledger import DurableSideEffectLedger
 from portable.vibe_coding_adapters import AdapterUnavailable
 from portable.vibe_coding import VibeCodingCheckpoint, VibeStage
-from portable.provider_fabric import ProviderFabric
+from portable.provider_fabric import ProviderFabric, ProviderCapability
 from portable.vibe_coding_host import (
     DurableVibeCheckpointStore,
     IsolatedGitWorktree,
@@ -2225,6 +2225,65 @@ class VibeHostReadinessTests(unittest.TestCase):
         agent = ProviderCliAgent(allow_workspace_writes=True, provider_fabric=Fabric())
         self.assertEqual("my-agent", agent.provider)
 
+
+
+class ProviderNeutralAutoSelectionTests(unittest.TestCase):
+    def test_auto_read_only_selects_any_authenticated_discovered_cli_deterministically(self):
+        class Fabric:
+            def discover(self):
+                return {
+                    "zeta": ProviderCapability("zeta", "/bin/zeta", "1", ("agent",), authenticated=True),
+                    "alpha": ProviderCapability("alpha", "/bin/alpha", "1", ("agent",), authenticated=True),
+                }
+
+        agent = ProviderCliAgent(provider="auto", provider_fabric=Fabric())
+        self.assertEqual(agent.provider, "alpha")
+        self.assertFalse(agent.allow_workspace_writes)
+
+    def test_auto_writer_requires_verified_write_isolation_and_invocation_contract(self):
+        class Fabric:
+            def discover(self):
+                return {
+                    "alpha": ProviderCapability(
+                        "alpha", "/bin/alpha", "1",
+                        ("agent", "workspace_write", "isolated_worktree", "os_sandbox"),
+                        authenticated=True,
+                        execution={
+                            "read_args": ["run", "--read-only"],
+                            "write_args": ["run", "--workspace-write"],
+                            "prompt_transport": "stdin",
+                        },
+                    ),
+                    "beta": ProviderCapability(
+                        "beta", "/bin/beta", "1",
+                        ("agent", "workspace_write", "isolated_worktree"),
+                        authenticated=True,
+                        execution={"read_args": ["run"], "write_args": ["run"]},
+                    ),
+                }
+
+        agent = ProviderCliAgent(
+            provider="auto", allow_workspace_writes=True, provider_fabric=Fabric(),
+        )
+        self.assertEqual(agent.provider, "alpha")
+        self.assertTrue(agent.allow_workspace_writes)
+
+    def test_auto_writer_rejects_unverified_or_missing_provider(self):
+        class Fabric:
+            def discover(self):
+                return {
+                    "unverified": ProviderCapability(
+                        "unverified", "/bin/agent", "1",
+                        ("agent", "workspace_write", "isolated_worktree", "os_sandbox"),
+                        authenticated=None,
+                        execution={"read_args": ["run"], "write_args": ["run"]},
+                    )
+                }
+
+        with self.assertRaises(AdapterUnavailable):
+            ProviderCliAgent(
+                provider="auto", allow_workspace_writes=True, provider_fabric=Fabric(),
+            )
 
 if __name__ == "__main__":
     unittest.main()
