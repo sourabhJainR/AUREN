@@ -587,8 +587,18 @@ class ProviderCliAgent:
         elif allow_workspace_writes:
             accepted_writers = tuple(
                 name for name, item in sorted(discovered.items())
-                if item.supports("workspace_write") and item.supports("isolated_worktree")
+                if item.supports("workspace_write")
+                and item.supports("isolated_worktree")
                 and item.authenticated is True
+                and (
+                    name == "codex"
+                    or (
+                        item.supports("os_sandbox")
+                        and isinstance(item.execution, Mapping)
+                        and bool(item.execution.get("write_args"))
+                        and bool(item.execution.get("read_args"))
+                    )
+                )
             )
             # Select only from providers whose write, isolated-worktree and OS-sandbox
             # capabilities were discovered and whose authentication is verified.
