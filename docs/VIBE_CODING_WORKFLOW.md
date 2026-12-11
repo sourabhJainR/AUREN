@@ -173,7 +173,7 @@ Create `~/.auren/vibe-coding/host.json` with mode `0600`. The config is executab
 ```json
 {
   "schema_version": "auren-vibe-host-config-v1",
-  "provider": "codex",
+  "provider": "auto",
   "reviewer_provider": "claude",
   "allow_workspace_writes": true,
   "approval_mode": "owner_auto",
@@ -205,7 +205,7 @@ Create `~/.auren/vibe-coding/host.json` with mode `0600`. The config is executab
 }
 ```
 
-Before a local coding task is admitted, `auren doctor` and the local runtime use the same read-only readiness preflight. It checks the configured writer's command and write/isolation contract, a distinct configured reviewer or `independent_review` MCP tool, the required web-search/security/browser capabilities, and the executables for configured test commands, MCP tools, and operation lookups. A `ready` result confirms that the configured commands are present; it is not a live provider, MCP handshake, model-quality, or sandbox acceptance result. Codex retains its native workspace-write sandbox adapter. Claude is read-only by default. Any other CLI, including a CLI configured as a writer, can use an explicit ~/.auren/providers/<provider>.json manifest; discovery alone does not grant write authority.
+Before a local coding task is admitted, `auren doctor` and the local runtime use the same read-only readiness preflight. It checks the configured writer's command and write/isolation contract, a distinct configured reviewer or `independent_review` MCP tool, the required web-search/security/browser capabilities, and the executables for configured test commands, MCP tools, and operation lookups. A `ready` result confirms that the configured commands are present; it is not a live provider, MCP handshake, model-quality, or sandbox acceptance result. Set `provider` to `auto` to select deterministically from discovered CLIs: read-only tasks can use any available authenticated CLI; coding tasks require verified workspace-write, isolated-worktree and OS-sandbox capabilities plus an explicit invocation contract. No vendor receives implicit priority. Codex retains its reviewed native workspace-write adapter. Claude and other CLIs remain read-only unless a provider manifest supplies the required write invocation and version-pinned isolation acceptance evidence. A local LLM or local inference server is not required; direct API inference is separately opt-in.ers/<provider>.json manifest; discovery alone does not grant write authority.
 
 For every consequential stage, declare provider capabilities only when the configured host provider really supports them. The top-level `provider_capabilities` object accepts `development`, `preview_deployment`, and `production_deploy`; each declaration must explicitly set `supports_provider_idempotency` and `lookup_not_found_is_authoritative` to booleans. The matching `repository`, `deployment`, or `release` MCP tool must configure an `operation_lookup` command that queries the same provider operation namespace. Do not set either capability to true based on AUREN's local ledger alone. If repository-write recovery is not configured, the development stage blocks before invoking the agent or repository tool. Missing, pending, malformed, or ambiguous lookup results never authorize redispatch.
 
