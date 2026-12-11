@@ -2810,12 +2810,24 @@ def load_host_config(path: str | Path | None = None) -> VibeHostConfig:
                     f"mcp_tools.{lookup_capability}.operation_lookup"
                 )
         provider_capabilities[stage] = normalized
+    provider_value = raw.get("provider")
+    if not isinstance(provider_value, str) or not provider_value.strip():
+        raise ValueError("provider must be a non-empty CLI provider ID or 'auto'")
+    provider_value = provider_value.strip().lower()
+    if provider_value != "auto" and not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", provider_value):
+        raise ValueError("provider must be 'auto' or a valid provider ID")
+    reviewer_value = raw.get("reviewer_provider")
+    if reviewer_value is not None and (
+        not isinstance(reviewer_value, str)
+        or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", reviewer_value.strip().lower())
+    ):
+        raise ValueError("reviewer_provider must be a valid provider ID")
     approval_mode = raw.get("approval_mode", "owner_auto")
     if not isinstance(approval_mode, str) or approval_mode not in {"owner_auto", "manual"}:
         raise ValueError("approval_mode must be 'owner_auto' or 'manual'")
     return VibeHostConfig(
-        provider=raw.get("provider"),
-        reviewer_provider=raw.get("reviewer_provider"),
+        provider=provider_value,
+        reviewer_provider=reviewer_value.strip().lower() if isinstance(reviewer_value, str) else None,
         allow_workspace_writes=writes,
         test_commands=tuple(tuple(argv) for argv in commands),
         mcp_tools=tools,
@@ -2915,7 +2927,7 @@ def inspect_vibe_host_readiness(config: VibeHostConfig, *, provider_fabric: Any 
         reviewer = config.reviewer_provider
         if not reviewer:
             issues.append("independent_reviewer_not_configured")
-        elif reviewer == config.provider:
+        elif reviewer == writer_name:
             issues.append("reviewer_must_differ_from_implementation_provider")
         else:
             reviewer_capability = discovered.get(reviewer)
@@ -3016,7 +3028,8 @@ def inspect_vibe_host_readiness(config: VibeHostConfig, *, provider_fabric: Any 
     ]
     return {
         "status": status,
-        "provider": config.provider,
+        "provider": writer_name or config.provider,
+        "configured_provider": config.provider,
         "reviewer_provider": config.reviewer_provider,
         "tool_commands": tool_status,
         "issues": issues,
