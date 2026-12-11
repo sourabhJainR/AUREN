@@ -590,14 +590,19 @@ class ProviderCliAgent:
                 if item.supports("workspace_write") and item.supports("isolated_worktree")
                 and item.authenticated is True
             )
+            # Select only from providers whose write, isolated-worktree and OS-sandbox
+            # capabilities were discovered and whose authentication is verified.
+            # Do not give one vendor implicit priority over another.
             preferred = tuple(
-                name for name in ("codex", *accepted_writers)
-                if name in discovered and discovered[name].authenticated is not False
+                name for name in accepted_writers
+                if name in discovered and discovered[name].authenticated is True
             )
         else:
+            # Read-only work can use any discovered, available CLI. Stable
+            # lexical ordering makes selection deterministic without vendor lock-in.
             preferred = tuple(
-                name for name in ("codex", "claude", *sorted(discovered))
-                if name in discovered and discovered[name].authenticated is not False
+                name for name in sorted(discovered)
+                if discovered[name].command and discovered[name].authenticated is not False
             )
         self.provider = next((name for name in dict.fromkeys(preferred) if name in discovered and discovered[name].command), "")
         if not self.provider:
