@@ -2226,9 +2226,6 @@ class VibeHostReadinessTests(unittest.TestCase):
         self.assertEqual("my-agent", agent.provider)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class ProviderNeutralAutoSelectionTests(unittest.TestCase):
     def test_auto_read_only_selects_any_authenticated_discovered_cli_deterministically(self):
@@ -2287,3 +2284,6 @@ class ProviderNeutralAutoSelectionTests(unittest.TestCase):
             ProviderCliAgent(
                 provider="auto", allow_workspace_writes=True, provider_fabric=Fabric(),
             )
+
+if __name__ == "__main__":
+    unittest.main()
