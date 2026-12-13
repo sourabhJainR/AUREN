@@ -608,11 +608,11 @@ class ProviderCliAgent:
                 if name in discovered and discovered[name].authenticated is True
             )
         else:
-            # Read-only work can use any discovered, available CLI. Stable
+            # Read-only auto-selection requires verified authentication. Stable
             # lexical ordering makes selection deterministic without vendor lock-in.
             preferred = tuple(
                 name for name in sorted(discovered)
-                if discovered[name].command and discovered[name].authenticated is not False
+                if discovered[name].command and discovered[name].authenticated is True
             )
         self.provider = next((name for name in dict.fromkeys(preferred) if name in discovered and discovered[name].command), "")
         if not self.provider:
