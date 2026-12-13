@@ -2285,5 +2285,19 @@ class ProviderNeutralAutoSelectionTests(unittest.TestCase):
                 provider="auto", allow_workspace_writes=True, provider_fabric=Fabric(),
             )
 
+
+    def test_auto_read_only_rejects_unknown_authentication(self):
+        class Fabric:
+            def discover(self):
+                return {
+                    "unknown-auth": ProviderCapability(
+                        "unknown-auth", "/bin/agent", "1", ("agent",),
+                        authenticated=None,
+                    )
+                }
+
+        with self.assertRaises(AdapterUnavailable):
+            ProviderCliAgent(provider="auto", provider_fabric=Fabric())
+
 if __name__ == "__main__":
     unittest.main()
