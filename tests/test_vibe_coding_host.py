@@ -2299,5 +2299,25 @@ class ProviderNeutralAutoSelectionTests(unittest.TestCase):
         with self.assertRaises(AdapterUnavailable):
             ProviderCliAgent(provider="auto", provider_fabric=Fabric())
 
+    def test_auto_readiness_rejects_unknown_authentication(self):
+        from types import SimpleNamespace
+        config = VibeHostReadinessTests._config(reviewer_provider=None)
+        config.provider = "auto"
+        config.allow_workspace_writes = False
+        class Fabric:
+            def discover(self):
+                return {
+                    "unknown-auth": SimpleNamespace(
+                        command="/fake/agent", authenticated=None, execution={},
+                        supports=lambda capability: capability == "agent",
+                    )
+                }
+        with patch("portable.vibe_coding_host.shutil.which", return_value="/fake/tool"):
+            result = inspect_vibe_host_readiness(config, provider_fabric=Fabric())
+        self.assertEqual("blocked", result["status"])
+        self.assertIn("provider_cli_missing", result["issues"])
+        self.assertEqual("auto", result["configured_provider"])
+        self.assertEqual("auto", result["provider"])
+
 if __name__ == "__main__":
     unittest.main()
