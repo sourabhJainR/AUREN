@@ -2895,7 +2895,7 @@ def inspect_vibe_host_readiness(config: VibeHostConfig, *, provider_fabric: Any 
         else:
             candidates = [
                 (name, item) for name, item in sorted(discovered.items())
-                if item.command and item.authenticated is not False
+                if item.command and item.authenticated is True
             ]
         writer_name, writer = candidates[0] if candidates else ("", None)
     else:
