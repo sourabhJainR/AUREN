@@ -2314,7 +2314,7 @@ class ProviderNeutralAutoSelectionTests(unittest.TestCase):
                 }
         with patch("portable.vibe_coding_host.shutil.which", return_value="/fake/tool"):
             result = inspect_vibe_host_readiness(config, provider_fabric=Fabric())
-        self.assertEqual("blocked", result["status"])
+        self.assertEqual("provider_missing", result["status"])
         self.assertIn("provider_cli_missing", result["issues"])
         self.assertEqual("auto", result["configured_provider"])
         self.assertEqual("auto", result["provider"])
