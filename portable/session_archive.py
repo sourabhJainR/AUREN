@@ -147,6 +147,8 @@ class SessionArchive:
         checkpoint = self.store.load(session_id.strip())
         if checkpoint is None:
             raise KeyError(f"verified session not found: {session_id}")
+        if checkpoint.session_id != session_id.strip():
+            raise ValueError("session checkpoint identity does not match its requested ID")
         if checkpoint.project_key != self.store.project_key(self.project_root):
             raise PermissionError("session belongs to a different project")
         if checkpoint.project_root:
@@ -248,6 +250,19 @@ class SessionArchive:
             lines.append(f"- Completed: {_safe_text(item, 200)}")
         for item in checkpoint.remaining_batches[:100]:
             lines.append(f"- Remaining: {_safe_text(item, 200)}")
+        timeline = self._events(checkpoint.task_id)[-30:]
+        if timeline:
+            lines.extend(["", "## Recent canonical progress events"])
+            for event in timeline:
+                parts = [
+                    _safe_text(event.get("timestamp", ""), 80),
+                    _safe_text(event.get("state", ""), 40),
+                    _safe_text(event.get("stage", ""), 100),
+                    _safe_text(event.get("message", ""), 300),
+                ]
+                lines.append("- " + " | ".join(part for part in parts if part))
+                if event.get("evidence_ref"):
+                    lines.append(f"  Evidence: {_safe_text(event['evidence_ref'], 200)}")
         if include_intent and checkpoint.intent:
             lines.extend(["", "## Original intent (explicitly included)", "", _safe_text(checkpoint.intent, 4000)])
         lines.extend([
