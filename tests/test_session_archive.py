@@ -95,6 +95,8 @@ class SessionArchiveTests(unittest.TestCase):
         result = self.archive.fork_handoff("session-1", output)
         body = output.read_text(encoding="utf-8")
         self.assertIn("untrusted navigation aid", body)
+        self.assertIn("Recent canonical progress events", body)
+        self.assertIn("[REDACTED]", body)
         self.assertNotIn("Fix the issue", body)
         self.assertNotIn("do-not-export", body)
         self.assertEqual(result["intent_included"], False)
