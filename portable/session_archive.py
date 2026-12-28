@@ -24,6 +24,7 @@ _REDACTORS = (
     re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._~+/=-]+"),
     re.compile(r"(?i)((?:api[_-]?key|access[_-]?token|refresh[_-]?token|password|secret)\s*[:=]\s*)[^\s,;]+"),
     re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
+    re.compile(r"(?i)(?:[A-Z]:\\Users\\[^\\\s]+(?:\\[^\\\s]+)*|/(?:home|Users|tmp|private|mnt|workspace)/[^\s,;]+)"),
     re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"),
 )
 _EVENT_FIELDS = (
@@ -140,6 +141,9 @@ class SessionArchive:
     def _checkpoint(self, session_id: str) -> SessionCheckpoint:
         if not isinstance(session_id, str) or not session_id.strip():
             raise ValueError("session_id is required")
+        checkpoint_path = self.store.path(session_id.strip())
+        if checkpoint_path.is_symlink():
+            raise PermissionError("session checkpoint must not be a symlink")
         checkpoint = self.store.load(session_id.strip())
         if checkpoint is None:
             raise KeyError(f"verified session not found: {session_id}")
