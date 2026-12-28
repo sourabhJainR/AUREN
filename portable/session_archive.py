@@ -221,10 +221,7 @@ class SessionArchive:
         overwrite: bool = False,
     ) -> dict[str, Any]:
         checkpoint = self._checkpoint(session_id)
-        row = next(
-            (item for item in self.adapter.sessions() if item.get("session_id") == checkpoint.session_id),
-            None,
-        )
+        row = self.adapter._session_record(checkpoint)
         if row is None:
             raise KeyError(f"verified session projection unavailable: {session_id}")
         lines = [
