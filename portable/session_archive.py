@@ -111,7 +111,7 @@ class SessionArchive:
         if type(limit) is not int or not 1 <= limit <= 500:
             raise ValueError("limit must be between 1 and 500")
         needle = query.strip().casefold()
-        rows = self.adapter.sessions()
+        rows = self.adapter._verified_sessions()
         if needle:
             rows = [
                 row for row in rows
