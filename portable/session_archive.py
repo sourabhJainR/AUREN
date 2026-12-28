@@ -34,13 +34,13 @@ _EVENT_FIELDS = (
 
 
 def _safe_text(value: Any, limit: int = _MAX_EVENT_TEXT) -> str:
-    text = str(value).replace("\x00", "")[:limit]
+    text = str(value).replace("\x00", "")[:16000]
     for pattern in _REDACTORS:
         if pattern.groups:
             text = pattern.sub(r"\1[REDACTED]", text)
         else:
             text = pattern.sub("[REDACTED]", text)
-    return text
+    return text[:limit]
 
 
 def _canonical_json(value: Any) -> bytes:
@@ -71,7 +71,12 @@ def _atomic_write(path: Path, data: bytes, *, overwrite: bool) -> Path:
             raise ValueError("refusing to replace a symlink")
         if path.exists() and not overwrite:
             raise FileExistsError(path)
-        os.replace(temporary, path)
+        if overwrite:
+            os.replace(temporary, path)
+        else:
+            # Hard-link creation is an atomic no-clobber commit on the same filesystem.
+            os.link(temporary, path)
+            os.unlink(temporary)
         if os.name != "nt":
             try:
                 os.chmod(path, 0o600)
@@ -117,7 +122,20 @@ class SessionArchive:
                     *(row.get("remaining_batches") or []),
                 )).casefold()
             ]
-        return rows[:limit]
+        return [self._safe_session(row) for row in rows[:limit]]
+
+    @staticmethod
+    def _safe_session(row: Mapping[str, Any]) -> dict[str, Any]:
+        allowed = (
+            "session_id", "task_id", "stage", "status", "lifecycle", "status_source",
+            "progress", "attempt", "active_provider", "updated_at", "seconds_since_update",
+            "stale", "state_digest", "evidence",
+        )
+        result = {key: row[key] for key in allowed if key in row}
+        result["completed_batches"] = [_safe_text(item, 200) for item in row.get("completed_batches", [])[:100]]
+        result["remaining_batches"] = [_safe_text(item, 200) for item in row.get("remaining_batches", [])[:100]]
+        result["error_present"] = bool(str(row.get("last_error") or "").strip())
+        return result
 
     def _checkpoint(self, session_id: str) -> SessionCheckpoint:
         if not isinstance(session_id, str) or not session_id.strip():
@@ -152,15 +170,12 @@ class SessionArchive:
 
     def show(self, session_id: str) -> dict[str, Any]:
         checkpoint = self._checkpoint(session_id)
-        row = next(
-            (item for item in self.adapter.sessions() if item.get("session_id") == checkpoint.session_id),
-            None,
-        )
+        row = self.adapter._session_record(checkpoint)
         if row is None:
             raise KeyError(f"verified session projection unavailable: {session_id}")
         return {
             "schema_version": _SCHEMA_VERSION,
-            "session": row,
+            "session": self._safe_session(row),
             "timeline": self._events(checkpoint.task_id),
             "privacy": {
                 "raw_prompt_included": False,
