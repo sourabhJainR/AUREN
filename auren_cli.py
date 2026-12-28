@@ -1056,7 +1056,8 @@ def _run_sessions(args: list[str]) -> int:
     parser.add_argument("--output", help="Local output path for export or fork.")
     parser.add_argument("--overwrite", action="store_true", help="Allow replacing an existing output file.")
     parser.add_argument("--include-intent", action="store_true", help="Include redacted original intent in a local fork handoff.")
-    parser.add_argument("--limit", type=int, default=100)
+    parser.add_argument("--limit", type=int, default=50)
+    parser.add_argument("--json", action="store_true", help="Print list/search results as JSON.")
     options = parser.parse_args(args)
     root = Path(options.project_root).expanduser().resolve()
     if not root.is_dir():
@@ -1088,7 +1089,16 @@ def _run_sessions(args: list[str]) -> int:
             )
         else:
             parser.error("unsupported sessions action")
-        print(json.dumps(result, indent=2, sort_keys=True, ensure_ascii=False))
+        if options.action in {"list", "search"} and not options.json:
+            if not result:
+                print("No verified sessions found for this project.")
+            else:
+                print(f"{'SESSION ID':28} {'STATUS':12} {'STAGE':14} {'PROVIDER':14} {'UPDATED'}")
+                for row in result:
+                    updated = row.get("updated_at")
+                    print(f"{str(row.get('session_id', ''))[:27]:28} {str(row.get('status', 'unknown'))[:11]:12} {str(row.get('stage', ''))[:13]:14} {str(row.get('active_provider') or '-')[:13]:14} {updated or '-'}")
+        else:
+            print(json.dumps(result, indent=2, sort_keys=True, ensure_ascii=False))
         return 0
     except (OSError, ValueError, RuntimeError, KeyError, PermissionError) as exc:
         print(f"auren sessions blocked: {type(exc).__name__}: {exc}", file=sys.stderr)
