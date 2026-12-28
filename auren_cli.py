@@ -1065,10 +1065,10 @@ def _run_sessions(args: list[str]) -> int:
     if options.action in {"search", "show", "export", "fork"} and not options.target:
         parser.error(f"{options.action} requires a session ID or search text")
     try:
-        from portable.execution_controller import ExecutionController
+        from portable.progress_journal import ProgressJournal
         from portable.session_archive import SessionArchive
-        controller = ExecutionController(root)
-        archive = SessionArchive(root, progress_journal=controller.progress_journal)
+        journal = ProgressJournal(root / ".auren" / "progress.jsonl")
+        archive = SessionArchive(root, progress_journal=journal)
         if options.action == "list":
             result = archive.list_sessions(limit=options.limit)
         elif options.action == "search":
