@@ -1043,6 +1043,68 @@ def _run_chatgpt_tunnel(args: list[str]) -> int:
     return int(tunnel_main(args))
 
 
+
+def _run_sessions(args: list[str]) -> int:
+    """Browse, export and create local continuation handoffs from verified sessions."""
+    parser = argparse.ArgumentParser(
+        prog="auren sessions",
+        description="Search and inspect verified project sessions; export or fork locally.",
+    )
+    parser.add_argument("action", choices=("list", "search", "show", "export", "fork"))
+    parser.add_argument("target", nargs="?", help="Session ID, or search text for the search action.")
+    parser.add_argument("--project-root", default=".")
+    parser.add_argument("--output", help="Local output path for export or fork.")
+    parser.add_argument("--overwrite", action="store_true", help="Allow replacing an existing output file.")
+    parser.add_argument("--include-intent", action="store_true", help="Include redacted original intent in a local fork handoff.")
+    parser.add_argument("--limit", type=int, default=50)
+    parser.add_argument("--json", action="store_true", help="Print list/search results as JSON.")
+    options = parser.parse_args(args)
+    root = Path(options.project_root).expanduser().resolve()
+    if not root.is_dir():
+        parser.error(f"project root is not an existing directory: {root}")
+    if options.action in {"search", "show", "export", "fork"} and not options.target:
+        parser.error(f"{options.action} requires a session ID or search text")
+    try:
+        from portable.progress_journal import ProgressJournal
+        from portable.session_archive import SessionArchive
+        journal = ProgressJournal(root / ".auren" / "progress.jsonl")
+        archive = SessionArchive(root, progress_journal=journal)
+        if options.action == "list":
+            result = archive.list_sessions(limit=options.limit)
+        elif options.action == "search":
+            result = archive.list_sessions(options.target, limit=options.limit)
+        elif options.action == "show":
+            result = archive.show(options.target)
+        elif options.action == "export":
+            if not options.output:
+                parser.error("export requires --output")
+            result = archive.export(options.target, options.output, overwrite=options.overwrite)
+        elif options.action == "fork":
+            safe_id = "".join(ch for ch in options.target if ch.isalnum() or ch in "-_.") or "session"
+            output = options.output or str(Path.home() / ".auren" / "handoffs" / f"{safe_id}.md")
+            result = archive.fork_handoff(
+                options.target, output,
+                include_intent=options.include_intent,
+                overwrite=options.overwrite,
+            )
+        else:
+            parser.error("unsupported sessions action")
+        if options.action in {"list", "search"} and not options.json:
+            if not result:
+                print("No verified sessions found for this project.")
+            else:
+                print(f"{'SESSION ID':28} {'STATUS':12} {'STAGE':14} {'PROVIDER':14} {'UPDATED'}")
+                for row in result:
+                    updated = row.get("updated_at")
+                    print(f"{str(row.get('session_id', ''))[:27]:28} {str(row.get('status', 'unknown'))[:11]:12} {str(row.get('stage', ''))[:13]:14} {str(row.get('active_provider') or '-')[:13]:14} {updated or '-'}")
+        else:
+            print(json.dumps(result, indent=2, sort_keys=True, ensure_ascii=False))
+        return 0
+    except (OSError, ValueError, RuntimeError, KeyError, PermissionError) as exc:
+        print(f"auren sessions blocked: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 2
+
+
 def _run_export(args: list[str]) -> int:
     """Create a portable project snapshot without exporting runtime secrets."""
     parser = argparse.ArgumentParser(prog="auren export", description="Export source, project metadata and safe task/evidence references.")
@@ -1075,7 +1137,7 @@ def main(argv: list[str] | None = None) -> int:
             epilog=(
                 "Quick start: auren up\n"
                 "Useful commands: auren task submit --task \"...\" | auren verify-local | auren chatgpt-tunnel | auren handoff | auren providers | auren integrations | auren progress --json | "
-                "auren continuous status | auren doctor | auren export --output ./auren-project-export.zip\n"
+                "auren continuous status | auren sessions list | auren sessions show <id> | auren sessions export <id> --output ./session.json | auren doctor | auren export --output ./auren-project-export.zip\n"
                 "Full usage: docs/USAGE_AND_PLATFORM_INTEGRATION.md"
             ),
         )
@@ -1112,6 +1174,8 @@ def main(argv: list[str] | None = None) -> int:
         return _run_chatgpt_tunnel(args[1:])
     if args and args[0] == "handoff":
         return _run_handoff(args[1:])
+    if args and args[0] == "sessions":
+        return _run_sessions(args[1:])
     if args and args[0] == "export":
         return _run_export(args[1:])
     if args and args[0] == "deliver":
